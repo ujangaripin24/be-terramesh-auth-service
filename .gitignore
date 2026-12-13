@@ -1,0 +1,48 @@
+# Compiled binaries and plugins
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+
+# Project binary (replace 'app' or 'main' with your binary name)
+/main
+/app
+/bin/
+/dist/
+
+# Test binaries and coverage output
+*.test
+*.out
+coverage.out
+coverage.html
+
+# Go workspace and dependencies
+go.work
+go.work.sum
+# Uncomment below if you don't commit vendor dependencies
+# vendor/
+
+# Environment variables and secrets
+.env
+.env.*
+!.env.example
+
+# Live reload tools (e.g., Air)
+tmp/
+.air.toml
+
+# Logs and local databases
+*.log
+logs/
+*.db
+*.sqlite
+*.sqlite3
+
+# IDE and OS files
+.vscode/
+.idea/
+*.swp
+*.swo
+.DS_Store
+Thumbs.db
