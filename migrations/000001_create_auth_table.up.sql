@@ -1,3 +1,15 @@
-DROP TABLE IF EXISTS tbl_auth;
-DROP TYPE IF EXISTS auth_provider;
-DROP TYPE IF EXISTS user_role;
+CREATE TYPE user_role AS ENUM ('SUPERADMIN', 'ADMIN', 'USER', 'GUEST');
+CREATE TYPE auth_provider AS ENUM ('MANUAL', 'GOOGLE', 'FACEBOOK');
+
+CREATE TABLE IF NOT EXISTS tbl_auth (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    event_type VARCHAR(100) NOT NULL,
+    username VARCHAR(100) UNIQUE NOT NULL,
+    email VARCHAR(100) UNIQUE NOT NULL,
+    password VARCHAR(255) NOT NULL,
+    role user_role NOT NULL DEFAULT 'USER',
+    provider auth_provider NOT NULL DEFAULT 'MANUAL',
+    is_active BOOLEAN NOT NULL DEFAULT TRUE,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
