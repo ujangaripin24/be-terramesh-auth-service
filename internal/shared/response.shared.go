@@ -22,11 +22,12 @@ func nowFormatted() string {
 	return time.Now().Format("2006-01-02 15:04:05")
 }
 
-func SuccessResponse(c *gin.Context, statusCode int, message string) {
+func SuccessResponse(c *gin.Context, statusCode int, message string, data any) {
 	c.JSON(statusCode, APIResponse{
 		Status:  statusCode,
 		Success: true,
 		Message: message,
+		Data:    data,
 		Date:    nowFormatted(),
 	})
 }

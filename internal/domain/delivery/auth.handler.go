@@ -103,5 +103,6 @@ func (h *AuthHandler) Register(c *gin.Context) {
 		c,
 		http.StatusCreated,
 		"[SERVICE-AUTH] Registrasi pengguna berhasil",
+		nil,
 	)
 }
