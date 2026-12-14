@@ -41,10 +41,35 @@ var (
 		Code:       "EMAIL_ALREADY_EXISTS",
 		Message:    "Email sudah terdaftar, silakan gunakan email lain",
 	}
+	ErrAccountNotActivated = &AppError{
+		StatusCode: http.StatusConflict,
+		Code:       "ACCOUNT_NOT_ACTIVATED",
+		Message:    "Email sudah terdaftar namun akun belum diaktivasi. Silakan cek email Anda atau gunakan fitur kirim ulang aktivasi",
+	}
+	ErrAccountAlreadyActive = &AppError{
+		StatusCode: http.StatusConflict,
+		Code:       "ACCOUNT_ALREADY_ACTIVE",
+		Message:    "Akun sudah aktif, tidak perlu aktivasi ulang",
+	}
+	ErrInvalidOrExpiredToken = &AppError{
+		StatusCode: http.StatusBadRequest,
+		Code:       "INVALID_OR_EXPIRED_TOKEN",
+		Message:    "Token aktivasi tidak valid atau sudah kedaluwarsa (lebih dari 5 menit). Silakan minta kirim ulang aktivasi",
+	}
+	ErrUserNotFound = &AppError{
+		StatusCode: http.StatusNotFound,
+		Code:       "USER_NOT_FOUND",
+		Message:    "Akun pengguna tidak ditemukan",
+	}
 	ErrDatabaseUnavailable = &AppError{
 		StatusCode: http.StatusServiceUnavailable,
 		Code:       "DATABASE_UNAVAILABLE",
 		Message:    "Layanan database sedang tidak tersedia",
+	}
+	ErrCacheUnavailable = &AppError{
+		StatusCode: http.StatusServiceUnavailable,
+		Code:       "CACHE_UNAVAILABLE",
+		Message:    "Layanan cache Redis sedang tidak tersedia",
 	}
 )
 
@@ -71,6 +96,23 @@ func NewConflictError(code, message string) *AppError {
 		StatusCode: http.StatusConflict,
 		Code:       code,
 		Message:    message,
+	}
+}
+
+func NewTooManyRequestsError(code, message string) *AppError {
+	return &AppError{
+		StatusCode: http.StatusTooManyRequests,
+		Code:       code,
+		Message:    message,
+	}
+}
+
+func NewEmailSendError(err error) *AppError {
+	return &AppError{
+		StatusCode: http.StatusBadGateway,
+		Code:       "EMAIL_SEND_FAILED",
+		Message:    "Gagal mengirim email aktivasi, periksa konfigurasi SMTP atau coba beberapa saat lagi",
+		Err:        err,
 	}
 }
 

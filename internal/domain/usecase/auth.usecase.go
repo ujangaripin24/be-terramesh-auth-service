@@ -2,9 +2,12 @@ package usecase
 
 import (
 	"context"
+	"fmt"
 	"net/mail"
 	"strings"
+	"time"
 
+	"be-terramesh-auth-service/internal/config"
 	"be-terramesh-auth-service/internal/domain/entity"
 	"be-terramesh-auth-service/internal/domain/repository"
 	"be-terramesh-auth-service/internal/shared"
@@ -19,16 +22,56 @@ type RegisterInput struct {
 	ConfirmPassword string
 }
 
+type ResendActivationOutput struct {
+	Email            string
+	ExpiresInSeconds int
+}
+
 type AuthUsecase interface {
 	Register(ctx context.Context, input RegisterInput) (*entity.Auth, error)
+	ActivateAccount(ctx context.Context, token string) (*entity.Auth, error)
+	ResendActivation(ctx context.Context, email string) (*ResendActivationOutput, error)
 }
 
 type authUsecase struct {
-	authRepo repository.AuthRepository
+	authRepo       repository.AuthRepository
+	activationRepo repository.ActivationCacheRepository
+	mailer         shared.Mailer
+	appBaseURL     string
+	activationTTL  time.Duration
+	resendCooldown time.Duration
 }
 
-func NewAuthUsecase(authRepo repository.AuthRepository) AuthUsecase {
-	return &authUsecase{authRepo: authRepo}
+func NewAuthUsecase(
+	authRepo repository.AuthRepository,
+	activationRepo repository.ActivationCacheRepository,
+	mailer shared.Mailer,
+	mailerCfg *config.MailerConfig,
+) AuthUsecase {
+	baseURL := "http://localhost:8420"
+	activationTTL := 5 * time.Minute
+	resendCooldown := 60 * time.Second
+
+	if mailerCfg != nil {
+		if mailerCfg.AppBaseURL != "" {
+			baseURL = strings.TrimRight(mailerCfg.AppBaseURL, "/")
+		}
+		if mailerCfg.ActivationTTL > 0 {
+			activationTTL = mailerCfg.ActivationTTL
+		}
+		if mailerCfg.ResendCooldown > 0 {
+			resendCooldown = mailerCfg.ResendCooldown
+		}
+	}
+
+	return &authUsecase{
+		authRepo:       authRepo,
+		activationRepo: activationRepo,
+		mailer:         mailer,
+		appBaseURL:     baseURL,
+		activationTTL:  activationTTL,
+		resendCooldown: resendCooldown,
+	}
 }
 
 func (u *authUsecase) Register(ctx context.Context, input RegisterInput) (*entity.Auth, error) {
@@ -39,20 +82,23 @@ func (u *authUsecase) Register(ctx context.Context, input RegisterInput) (*entit
 		return nil, shared.NewValidationError(validationErrs)
 	}
 
+	existingByEmail, err := u.authRepo.FindByEmail(ctx, email)
+	if err != nil {
+		return nil, err
+	}
+	if existingByEmail != nil {
+		if !existingByEmail.IsActive {
+			return nil, shared.ErrAccountNotActivated
+		}
+		return nil, shared.ErrEmailAlreadyExists
+	}
+
 	usernameExists, err := u.authRepo.ExistsByUsername(ctx, username)
 	if err != nil {
 		return nil, err
 	}
 	if usernameExists {
 		return nil, shared.ErrUsernameAlreadyExists
-	}
-
-	emailExists, err := u.authRepo.ExistsByEmail(ctx, email)
-	if err != nil {
-		return nil, err
-	}
-	if emailExists {
-		return nil, shared.ErrEmailAlreadyExists
 	}
 
 	hashedPassword, err := bcrypt.GenerateFromPassword([]byte(input.Password), bcrypt.DefaultCost)
@@ -67,10 +113,164 @@ func (u *authUsecase) Register(ctx context.Context, input RegisterInput) (*entit
 		Password:  string(hashedPassword),
 		Role:      entity.RoleUser,
 		Provider:  entity.ProviderManual,
-		IsActive:  true,
+		IsActive:  false,
 	}
 
-	return u.authRepo.Create(ctx, newAuth)
+	createdUser, err := u.authRepo.Create(ctx, newAuth)
+	if err != nil {
+		return nil, err
+	}
+
+	token, err := shared.GenerateActivationToken()
+	if err != nil {
+		u.rollbackCreatedUser(createdUser.ID, "")
+		return nil, shared.NewInternalError("Gagal membuat token aktivasi", err)
+	}
+
+	if err := u.activationRepo.SaveActivationToken(ctx, token, createdUser.ID, u.activationTTL); err != nil {
+		u.rollbackCreatedUser(createdUser.ID, "")
+		return nil, err
+	}
+
+	activationURL := fmt.Sprintf("%s/auth/activation?token=%s", u.appBaseURL, token)
+	if err := u.mailer.SendActivationEmail(ctx, createdUser.Email, createdUser.Username, activationURL, u.activationTTL); err != nil {
+		u.rollbackCreatedUser(createdUser.ID, token)
+		return nil, shared.NewEmailSendError(err)
+	}
+
+	_ = u.activationRepo.SetResendCooldown(ctx, createdUser.ID, u.resendCooldown)
+
+	return createdUser, nil
+}
+
+func (u *authUsecase) ActivateAccount(ctx context.Context, token string) (*entity.Auth, error) {
+	cleanToken := strings.TrimSpace(token)
+	if cleanToken == "" {
+		return nil, shared.NewBadRequestError(
+			"MISSING_ACTIVATION_TOKEN",
+			"Token aktivasi wajib disertakan pada parameter URL (?token=...)",
+			nil,
+		)
+	}
+
+	if !shared.IsValidActivationTokenFormat(cleanToken) {
+		return nil, shared.ErrInvalidOrExpiredToken
+	}
+
+	userID, err := u.activationRepo.GetUserIDByToken(ctx, cleanToken)
+	if err != nil {
+		return nil, err
+	}
+
+	user, err := u.authRepo.FindByID(ctx, userID)
+	if err != nil {
+		if appErr, ok := shared.AsAppError(err); ok && appErr.Code == shared.ErrUserNotFound.Code {
+			_ = u.activationRepo.DeleteActivationToken(ctx, cleanToken, userID)
+		}
+		return nil, err
+	}
+
+	if user.IsActive {
+		_ = u.activationRepo.DeleteActivationToken(ctx, cleanToken, userID)
+		return nil, shared.ErrAccountAlreadyActive
+	}
+
+	activatedUser, err := u.authRepo.ActivateUser(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+
+	_ = u.activationRepo.DeleteActivationToken(ctx, cleanToken, userID)
+
+	return activatedUser, nil
+}
+
+func (u *authUsecase) ResendActivation(ctx context.Context, rawEmail string) (*ResendActivationOutput, error) {
+	email := strings.ToLower(strings.TrimSpace(rawEmail))
+	if emailErr := validateEmailOnly(email); emailErr != nil {
+		return nil, shared.NewValidationError([]shared.ValidationFieldError{*emailErr})
+	}
+
+	user, err := u.authRepo.FindByEmail(ctx, email)
+	if err != nil {
+		return nil, err
+	}
+	if user == nil {
+		return nil, shared.ErrUserNotFound
+	}
+	if user.IsActive {
+		return nil, shared.ErrAccountAlreadyActive
+	}
+
+	cooldownTTL, err := u.activationRepo.GetResendCooldownTTL(ctx, user.ID)
+	if err != nil {
+		return nil, err
+	}
+	if cooldownTTL > 0 {
+		waitSeconds := int(cooldownTTL.Seconds())
+		if waitSeconds < 1 {
+			waitSeconds = 1
+		}
+		return nil, shared.NewTooManyRequestsError(
+			"RESEND_COOLDOWN_ACTIVE",
+			fmt.Sprintf("Mohon tunggu %d detik sebelum meminta kirim ulang email aktivasi", waitSeconds),
+		)
+	}
+
+	token, err := shared.GenerateActivationToken()
+	if err != nil {
+		return nil, shared.NewInternalError("Gagal membuat token aktivasi baru", err)
+	}
+
+	if err := u.activationRepo.SaveActivationToken(ctx, token, user.ID, u.activationTTL); err != nil {
+		return nil, err
+	}
+
+	activationURL := fmt.Sprintf("%s/auth/activation?token=%s", u.appBaseURL, token)
+	if err := u.mailer.SendActivationEmail(ctx, user.Email, user.Username, activationURL, u.activationTTL); err != nil {
+		return nil, shared.NewEmailSendError(err)
+	}
+
+	_ = u.activationRepo.SetResendCooldown(ctx, user.ID, u.resendCooldown)
+
+	return &ResendActivationOutput{
+		Email:            user.Email,
+		ExpiresInSeconds: int(u.activationTTL.Seconds()),
+	}, nil
+}
+
+func (u *authUsecase) rollbackCreatedUser(userID, token string) {
+	cleanupCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	if token != "" {
+		_ = u.activationRepo.DeleteActivationToken(cleanupCtx, token, userID)
+	}
+	if userID != "" {
+		_ = u.authRepo.DeleteByID(cleanupCtx, userID)
+	}
+}
+
+func validateEmailOnly(email string) *shared.ValidationFieldError {
+	if email == "" {
+		return &shared.ValidationFieldError{
+			Field:   "email",
+			Message: "email wajib diisi",
+		}
+	}
+	if len(email) > 100 {
+		return &shared.ValidationFieldError{
+			Field:   "email",
+			Message: "email maksimal 100 karakter",
+		}
+	}
+	if parsed, err := mail.ParseAddress(email); err != nil || parsed.Address != email {
+		return &shared.ValidationFieldError{
+			Field:   "email",
+			Message: "format email tidak valid",
+		}
+	}
+	return nil
 }
 
 func validateRegisterRules(username, email, password, confirmPassword string) []shared.ValidationFieldError {
@@ -90,21 +290,8 @@ func validateRegisterRules(username, email, password, confirmPassword string) []
 		errs = append(errs, *fieldErr)
 	}
 
-	if email == "" {
-		errs = append(errs, shared.ValidationFieldError{
-			Field:   "email",
-			Message: "email wajib diisi",
-		})
-	} else if len(email) > 100 {
-		errs = append(errs, shared.ValidationFieldError{
-			Field:   "email",
-			Message: "email maksimal 100 karakter",
-		})
-	} else if parsed, err := mail.ParseAddress(email); err != nil || parsed.Address != email {
-		errs = append(errs, shared.ValidationFieldError{
-			Field:   "email",
-			Message: "format email tidak valid",
-		})
+	if emailErr := validateEmailOnly(email); emailErr != nil {
+		errs = append(errs, *emailErr)
 	}
 
 	if len(password) < 8 {
@@ -118,12 +305,12 @@ func validateRegisterRules(username, email, password, confirmPassword string) []
 
 	if confirmPassword == "" {
 		errs = append(errs, shared.ValidationFieldError{
-			Field:   "confirmPassword",
-			Message: "confirmPassword wajib diisi",
+			Field:   "confirm_password",
+			Message: "confirm_password wajib diisi",
 		})
 	} else if password != confirmPassword {
 		errs = append(errs, shared.ValidationFieldError{
-			Field:   "confirmPassword",
+			Field:   "confirm_password",
 			Message: "konfirmasi password tidak cocok dengan password",
 		})
 	}

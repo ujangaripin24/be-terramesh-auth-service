@@ -11,6 +11,7 @@ import (
 	"be-terramesh-auth-service/internal/domain/delivery"
 	"be-terramesh-auth-service/internal/domain/repository"
 	"be-terramesh-auth-service/internal/domain/usecase"
+	"be-terramesh-auth-service/internal/shared"
 
 	"github.com/gin-gonic/gin"
 )
@@ -42,8 +43,17 @@ func main() {
 		defer rdb.Close()
 	}
 
+	// mailer
+	mailerCfg, err := config.LoadMailerConfig()
+	if err != nil {
+		log.Fatalf("[CONFIG] Gagal memuat konfigurasi Mailer: %v", err)
+	}
+
+	// dependency injection (clean architecture)
 	authRepo := repository.NewPostgresAuthRepository(db)
-	authUsecase := usecase.NewAuthUsecase(authRepo)
+	activationRepo := repository.NewRedisActivationRepository(rdb)
+	mailer := shared.NewGomailMailer(mailerCfg)
+	authUsecase := usecase.NewAuthUsecase(authRepo, activationRepo, mailer, mailerCfg)
 	authHandler := delivery.NewAuthHandler(authUsecase)
 
 	r := gin.Default()

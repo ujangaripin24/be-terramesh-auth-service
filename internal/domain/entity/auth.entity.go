@@ -21,6 +21,7 @@ const (
 
 const (
 	EventUserRegistered = "USER_REGISTERED"
+	EventUserActivated  = "USER_ACTIVATED"
 )
 
 type Auth struct {

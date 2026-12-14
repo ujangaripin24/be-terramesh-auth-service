@@ -16,6 +16,10 @@ type AuthRepository interface {
 	Create(ctx context.Context, auth *entity.Auth) (*entity.Auth, error)
 	ExistsByUsername(ctx context.Context, username string) (bool, error)
 	ExistsByEmail(ctx context.Context, email string) (bool, error)
+	FindByEmail(ctx context.Context, email string) (*entity.Auth, error)
+	FindByID(ctx context.Context, id string) (*entity.Auth, error)
+	ActivateUser(ctx context.Context, id string) (*entity.Auth, error)
+	DeleteByID(ctx context.Context, id string) error
 }
 
 type postgresAuthRepository struct {
@@ -50,6 +54,76 @@ func (r *postgresAuthRepository) ExistsByEmail(ctx context.Context, email string
 		return false, shared.NewInternalError("Gagal memeriksa ketersediaan email", err)
 	}
 	return exists, nil
+}
+
+func (r *postgresAuthRepository) FindByEmail(ctx context.Context, email string) (*entity.Auth, error) {
+	if r.db == nil {
+		return nil, shared.ErrDatabaseUnavailable
+	}
+
+	const query = `
+		SELECT id, event_type, username, email, password, role, provider, is_active, created_at, updated_at
+		FROM tbl_auth
+		WHERE LOWER(email) = LOWER($1)
+		LIMIT 1
+	`
+
+	user := &entity.Auth{}
+	err := r.db.QueryRowContext(ctx, query, email).Scan(
+		&user.ID,
+		&user.EventType,
+		&user.Username,
+		&user.Email,
+		&user.Password,
+		&user.Role,
+		&user.Provider,
+		&user.IsActive,
+		&user.CreatedAt,
+		&user.UpdatedAt,
+	)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, nil
+		}
+		return nil, shared.NewInternalError("Gagal mencari data pengguna berdasarkan email", err)
+	}
+
+	return user, nil
+}
+
+func (r *postgresAuthRepository) FindByID(ctx context.Context, id string) (*entity.Auth, error) {
+	if r.db == nil {
+		return nil, shared.ErrDatabaseUnavailable
+	}
+
+	const query = `
+		SELECT id, event_type, username, email, password, role, provider, is_active, created_at, updated_at
+		FROM tbl_auth
+		WHERE id = $1
+		LIMIT 1
+	`
+
+	user := &entity.Auth{}
+	err := r.db.QueryRowContext(ctx, query, id).Scan(
+		&user.ID,
+		&user.EventType,
+		&user.Username,
+		&user.Email,
+		&user.Password,
+		&user.Role,
+		&user.Provider,
+		&user.IsActive,
+		&user.CreatedAt,
+		&user.UpdatedAt,
+	)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, shared.ErrUserNotFound
+		}
+		return nil, shared.NewInternalError("Gagal mencari data pengguna berdasarkan ID", err)
+	}
+
+	return user, nil
 }
 
 func (r *postgresAuthRepository) Create(ctx context.Context, auth *entity.Auth) (*entity.Auth, error) {
@@ -109,4 +183,49 @@ func (r *postgresAuthRepository) Create(ctx context.Context, auth *entity.Auth) 
 	}
 
 	return created, nil
+}
+
+func (r *postgresAuthRepository) ActivateUser(ctx context.Context, id string) (*entity.Auth, error) {
+	if r.db == nil {
+		return nil, shared.ErrDatabaseUnavailable
+	}
+
+	const query = `
+		UPDATE tbl_auth
+		SET is_active = TRUE,
+		    event_type = $2,
+		    updated_at = NOW()
+		WHERE id = $1
+		RETURNING id, event_type, username, email, role, provider, is_active, created_at, updated_at
+	`
+
+	updated := &entity.Auth{}
+	err := r.db.QueryRowContext(ctx, query, id, entity.EventUserActivated).Scan(
+		&updated.ID,
+		&updated.EventType,
+		&updated.Username,
+		&updated.Email,
+		&updated.Role,
+		&updated.Provider,
+		&updated.IsActive,
+		&updated.CreatedAt,
+		&updated.UpdatedAt,
+	)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, shared.ErrUserNotFound
+		}
+		return nil, shared.NewInternalError("Gagal mengaktifkan akun pengguna", err)
+	}
+
+	return updated, nil
+}
+
+func (r *postgresAuthRepository) DeleteByID(ctx context.Context, id string) error {
+	if r.db == nil {
+		return shared.ErrDatabaseUnavailable
+	}
+
+	_, err := r.db.ExecContext(ctx, `DELETE FROM tbl_auth WHERE id = $1`, id)
+	return err
 }

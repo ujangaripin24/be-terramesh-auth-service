@@ -9,7 +9,7 @@ CREATE TABLE IF NOT EXISTS tbl_auth (
     password VARCHAR(255) NOT NULL,
     role user_role NOT NULL DEFAULT 'USER',
     provider auth_provider NOT NULL DEFAULT 'MANUAL',
-    is_active BOOLEAN NOT NULL DEFAULT TRUE,
+    is_active BOOLEAN NOT NULL DEFAULT FALSE,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
