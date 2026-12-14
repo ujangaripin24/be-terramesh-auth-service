@@ -10,7 +10,7 @@ import (
 	_ "github.com/jackc/pgx/v5/stdlib"
 )
 
-func Connect(dsn string) (*sql.DB, error) {
+func ConnectPostgreSQL(dsn string) (*sql.DB, error) {
 	db, err := sql.Open("pgx", dsn)
 	if err != nil {
 		return nil, fmt.Errorf("failed to open database: %w", err)
@@ -29,6 +29,6 @@ func Connect(dsn string) (*sql.DB, error) {
 		return nil, fmt.Errorf("failed to ping database: %w", err)
 	}
 
-	log.Println("[SERVICE-AUTH] Database berhasil terhubung dengan PostgreSQL")
+	log.Println("[SERVICE-AUTH] Terhubung ke PostgreSQL")
 	return db, nil
 }

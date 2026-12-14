@@ -4,6 +4,7 @@ import (
 	"be-terramesh-auth-service/internal/config"
 	"context"
 	"fmt"
+	"log"
 	"time"
 
 	"github.com/redis/go-redis/v9"
@@ -26,5 +27,6 @@ func ConnectRedis(cfg *config.RedisConfig) (*redis.Client, error) {
 		return nil, fmt.Errorf("gagal terhubung ke Redis (%s): %w", cfg.Addr, err)
 	}
 
+	log.Println("[SERVICE-AUTH] Terhubung ke REDIS")
 	return rdb, nil
 }

@@ -12,7 +12,7 @@ type Config struct {
 	DBDsn   string
 }
 
-func LoadConfig() (*Config, error) {
+func LoadDatabaseConfig() (*Config, error) {
 	if err := godotenv.Load(); err != nil {
 		_ = godotenv.Load("../../.env")
 	}
@@ -39,4 +39,3 @@ func getEnv(key, fallback string) string {
 	}
 	return fallback
 }
-

@@ -13,16 +13,30 @@ import (
 )
 
 func main() {
-	cfg, err := config.LoadConfig()
+	// database
+	cfg, err := config.LoadDatabaseConfig()
 	if err != nil {
 		log.Fatalf("[SERVICE-AUTH] Gagal memuat konfigurasi: %v", err)
 	}
 
-	db, err := database.Connect(cfg.DBDsn)
+	db, err := database.ConnectPostgreSQL(cfg.DBDsn)
 	if err != nil {
 		log.Printf("[SERVICE-AUTH] Gagal terhubung ke database PostgreSQL: %v", err)
 	} else {
 		defer db.Close()
+	}
+
+	// redis
+	redisCfg, err := config.LoadRedisConfig()
+	if err != nil {
+		log.Fatalf("[CONFIG] Gagal memuat konfigurasi Redis: %v", err)
+	}
+
+	rdb, err := database.ConnectRedis(redisCfg)
+	if err != nil {
+		log.Fatalf("[REDIS] Status: GAGAL -> %v", err)
+	} else {
+		defer rdb.Close()
 	}
 
 	r := gin.Default()
