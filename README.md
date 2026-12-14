@@ -1,7 +1,7 @@
 
 ---
 
-### 1. Struktur Folder yang Direkomendasikan
+### 1. Struktur Folder
 
 ```text
 be-terramesh-auth-service/
@@ -29,25 +29,3 @@ be-terramesh-auth-service/
 ```
 
 ---
-
-### 2. Perbedaan Tegas `internal/`, `domain/`, dan `shared/`
-
-* **`internal/` (Batas Kapsulasi Go):**
-Menjadi rumah bagi seluruh kode privat *service* ini (`config`, `database`, `domain`, `shared`). Tidak ada *package* di luar modul ini yang bisa mengimpornya.
-* **`domain/` (Logika & Struktur Bisnis Service):**
-Berisi entitas, aturan bisnis (`usecase`), akses data (`repository`), dan lapisan HTTP Gin (`handler`/`router`). Jika suatu saat satu *service* punya lebih dari satu domain (misalnya di `be-terramesh-gis-service` ada `project`, `vector_feature`, dan `raster_layer`), struktur per domain ini mudah diduplikasi per modul.
-* **`shared/` (Utilitas Lintas Modul *di Dalam Service yang Sama*):**
-Cocok untuk hal-hal teknis yang dipakai bersama antar-*domain* di repo ini: *middleware* autentikasi & ekstraksi `company_id`, format standar JSON *response*, *error helper*, atau *custom validator*. **Bukan** tempat menaruh logika bisnis lintas *service*.
-
----
-
-### 3. Catatan Penting untuk Konsistensi Antar-Repo
-
-1. **Samakan Pola di 3 Service Backend:**
-Gunakan pola yang sama di `be-terramesh-auth-service`, `be-terramesh-user-service`, dan `be-terramesh-gis-service` agar saat berpindah antar-repo, kamu tidak perlu menebak-nebak letak *config*, *middleware*, atau *migrations*.
-2. **Jangan Campur `migrations/` ke dalam Binary Jika Tidak Perlu:**
-Menaruh `migrations/` di *root* membuat proses migrasi via CLI (`golang-migrate` / `goose`) atau *init container* / *step CI/CD* sangat jelas dan terpisah dari kode Go.
-3. **Pisahkan `handler` dan `router` (Opsional tapi Bersih):**
-Memecah *handler* (parsing body, validasi, panggil `usecase`, tulis JSON response) dan *router* (daftarkan *path* HTTP & *middleware*) menjaga kode tetap mudah dibaca saat *endpoint* mulai bertambah.
-
-Struktur ini sudah sangat solid untuk dijadikan standar resmi seluruh *service* backend **TerraMesh**.
