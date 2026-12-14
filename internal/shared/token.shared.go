@@ -6,7 +6,7 @@ import (
 	"fmt"
 )
 
-const activationTokenBytes = 32 // 32 bytes = 64 hex characters
+const activationTokenBytes = 32
 
 func GenerateActivationToken() (string, error) {
 	bytes := make([]byte, activationTokenBytes)

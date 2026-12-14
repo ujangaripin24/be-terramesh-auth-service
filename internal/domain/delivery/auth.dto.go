@@ -13,6 +13,11 @@ type RegisterRequest struct {
 	ConfirmPassword string `json:"confirm_password" binding:"required,eqfield=Password"`
 }
 
+type LoginRequest struct {
+	Email    string `json:"email" binding:"required,email,max=100"`
+	Password string `json:"password" binding:"required,min=8,max=72"`
+}
+
 type ResendActivationRequest struct {
 	Email string `json:"email" binding:"required,email,max=100"`
 }
@@ -42,6 +47,26 @@ type ActivationResponse struct {
 type ResendActivationResponse struct {
 	Email            string `json:"email"`
 	ExpiresInSeconds int    `json:"expires_in_seconds"`
+}
+
+type LoginResponse struct {
+	ID       string `json:"id"`
+	Username string `json:"username"`
+	Email    string `json:"email"`
+	Role     string `json:"role"`
+	Provider string `json:"provider"`
+	IsActive bool   `json:"is_active"`
+}
+
+func ToLoginResponse(auth *entity.Auth) LoginResponse {
+	return LoginResponse{
+		ID:       auth.ID,
+		Username: auth.Username,
+		Email:    auth.Email,
+		Role:     string(auth.Role),
+		Provider: string(auth.Provider),
+		IsActive: auth.IsActive,
+	}
 }
 
 func ToRegisterResponse(auth *entity.Auth) RegisterResponse {

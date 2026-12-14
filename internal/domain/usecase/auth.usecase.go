@@ -3,6 +3,7 @@ package usecase
 import (
 	"context"
 	"fmt"
+	"log"
 	"net/mail"
 	"strings"
 	"time"
@@ -27,15 +28,22 @@ type ResendActivationOutput struct {
 	ExpiresInSeconds int
 }
 
+type LoginInput struct {
+	Email    string
+	Password string
+}
+
 type AuthUsecase interface {
 	Register(ctx context.Context, input RegisterInput) (*entity.Auth, error)
 	ActivateAccount(ctx context.Context, token string) (*entity.Auth, error)
 	ResendActivation(ctx context.Context, email string) (*ResendActivationOutput, error)
+	Login(ctx context.Context, input LoginInput) (*entity.Auth, error)
 }
 
 type authUsecase struct {
 	authRepo       repository.AuthRepository
 	activationRepo repository.ActivationCacheRepository
+
 	mailer         shared.Mailer
 	appBaseURL     string
 	activationTTL  time.Duration
@@ -132,6 +140,8 @@ func (u *authUsecase) Register(ctx context.Context, input RegisterInput) (*entit
 		return nil, err
 	}
 
+	log.Printf("[auth.usecase.go] activation sending: %v | %v | %v", token, createdUser.ID, u.activationTTL)
+
 	activationURL := fmt.Sprintf("%s/auth/activation?token=%s", u.appBaseURL, token)
 	if err := u.mailer.SendActivationEmail(ctx, createdUser.Email, createdUser.Username, activationURL, u.activationTTL); err != nil {
 		u.rollbackCreatedUser(createdUser.ID, token)
@@ -207,10 +217,7 @@ func (u *authUsecase) ResendActivation(ctx context.Context, rawEmail string) (*R
 		return nil, err
 	}
 	if cooldownTTL > 0 {
-		waitSeconds := int(cooldownTTL.Seconds())
-		if waitSeconds < 1 {
-			waitSeconds = 1
-		}
+		waitSeconds := max(int(cooldownTTL.Seconds()), 1)
 		return nil, shared.NewTooManyRequestsError(
 			"RESEND_COOLDOWN_ACTIVE",
 			fmt.Sprintf("Mohon tunggu %d detik sebelum meminta kirim ulang email aktivasi", waitSeconds),
@@ -249,6 +256,33 @@ func (u *authUsecase) rollbackCreatedUser(userID, token string) {
 	if userID != "" {
 		_ = u.authRepo.DeleteByID(cleanupCtx, userID)
 	}
+}
+
+func (u *authUsecase) Login(ctx context.Context, input LoginInput) (*entity.Auth, error) {
+	email := strings.TrimSpace(input.Email)
+	password := input.Password
+
+	if validationErrs := validateLogin(email, password); len(validationErrs) > 0 {
+		return nil, shared.NewValidationError(validationErrs)
+	}
+
+	user, err := u.authRepo.FindByEmail(ctx, email)
+	if err != nil {
+		return nil, err
+	}
+	if user == nil {
+		return nil, shared.ErrInvalidCredentials
+	}
+
+	if err := bcrypt.CompareHashAndPassword([]byte(user.Password), []byte(password)); err != nil {
+		return nil, shared.ErrInvalidCredentials
+	}
+
+	if !user.IsActive {
+		return nil, shared.ErrAccountNotActivated
+	}
+
+	return user, nil
 }
 
 func validateEmailOnly(email string) *shared.ValidationFieldError {
@@ -312,6 +346,23 @@ func validateRegisterRules(username, email, password, confirmPassword string) []
 		errs = append(errs, shared.ValidationFieldError{
 			Field:   "confirm_password",
 			Message: "konfirmasi password tidak cocok dengan password",
+		})
+	}
+
+	return errs
+}
+
+func validateLogin(email, password string) []shared.ValidationFieldError {
+	var errs []shared.ValidationFieldError
+
+	if emailErr := validateEmailOnly(email); emailErr != nil {
+		errs = append(errs, *emailErr)
+	}
+
+	if password == "" {
+		errs = append(errs, shared.ValidationFieldError{
+			Field:   "password",
+			Message: "password wajib diisi",
 		})
 	}
 

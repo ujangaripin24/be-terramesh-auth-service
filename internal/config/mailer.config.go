@@ -24,7 +24,7 @@ type MailerConfig struct {
 
 func LoadMailerConfig() (*MailerConfig, error) {
 	if err := godotenv.Load(); err != nil {
-		_ = godotenv.Load("../../.env")
+		_ = godotenv.Load()
 	}
 
 	appPort := getEnv("APP_PORT", "8420")

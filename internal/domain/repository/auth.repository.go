@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"log"
 	"strings"
 
 	"be-terramesh-auth-service/internal/domain/entity"
@@ -167,6 +168,9 @@ func (r *postgresAuthRepository) Create(ctx context.Context, auth *entity.Auth) 
 		&created.CreatedAt,
 		&created.UpdatedAt,
 	)
+
+	log.Printf("[auth.repository.go] activation register: %v", created.IsActive)
+
 	if err != nil {
 		var pgErr *pgconn.PgError
 		if errors.As(err, &pgErr) && pgErr.Code == "23505" {
@@ -199,6 +203,8 @@ func (r *postgresAuthRepository) ActivateUser(ctx context.Context, id string) (*
 		RETURNING id, event_type, username, email, role, provider, is_active, created_at, updated_at
 	`
 
+	log.Printf("[auth.repository.go] Query: %s", query)
+
 	updated := &entity.Auth{}
 	err := r.db.QueryRowContext(ctx, query, id, entity.EventUserActivated).Scan(
 		&updated.ID,
@@ -211,6 +217,9 @@ func (r *postgresAuthRepository) ActivateUser(ctx context.Context, id string) (*
 		&updated.CreatedAt,
 		&updated.UpdatedAt,
 	)
+
+	log.Printf("[auth.repository.go] update: %v", updated.IsActive)
+
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, shared.ErrUserNotFound

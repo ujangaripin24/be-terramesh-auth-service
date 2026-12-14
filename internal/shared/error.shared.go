@@ -46,6 +46,11 @@ var (
 		Code:       "ACCOUNT_NOT_ACTIVATED",
 		Message:    "Email sudah terdaftar namun akun belum diaktivasi. Silakan cek email Anda atau gunakan fitur kirim ulang aktivasi",
 	}
+	ErrPasswordNotMatch = &AppError{
+		StatusCode: http.StatusConflict,
+		Code:       "PASSWORD_NOT_MATCH",
+		Message:    "Password yang dimasukkan tidak sesuai",
+	}
 	ErrAccountAlreadyActive = &AppError{
 		StatusCode: http.StatusConflict,
 		Code:       "ACCOUNT_ALREADY_ACTIVE",
@@ -60,6 +65,11 @@ var (
 		StatusCode: http.StatusNotFound,
 		Code:       "USER_NOT_FOUND",
 		Message:    "Akun pengguna tidak ditemukan",
+	}
+	ErrInvalidCredentials = &AppError{
+		StatusCode: http.StatusUnauthorized,
+		Code:       "INVALID_CREDENTIALS",
+		Message:    "Email atau password salah",
 	}
 	ErrDatabaseUnavailable = &AppError{
 		StatusCode: http.StatusServiceUnavailable,
