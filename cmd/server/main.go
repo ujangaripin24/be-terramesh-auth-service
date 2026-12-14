@@ -8,6 +8,9 @@ import (
 
 	"be-terramesh-auth-service/internal/config"
 	"be-terramesh-auth-service/internal/database"
+	"be-terramesh-auth-service/internal/domain/delivery"
+	"be-terramesh-auth-service/internal/domain/repository"
+	"be-terramesh-auth-service/internal/domain/usecase"
 
 	"github.com/gin-gonic/gin"
 )
@@ -39,6 +42,10 @@ func main() {
 		defer rdb.Close()
 	}
 
+	authRepo := repository.NewPostgresAuthRepository(db)
+	authUsecase := usecase.NewAuthUsecase(authRepo)
+	authHandler := delivery.NewAuthHandler(authUsecase)
+
 	r := gin.Default()
 
 	r.GET("/auth/health", func(c *gin.Context) {
@@ -48,6 +55,8 @@ func main() {
 			"date":    time.Now().Format("2006-01-02 15:04:05"),
 		})
 	})
+
+	authHandler.RegisterRoutes(r)
 
 	fmt.Println("[SERVICE-AUTH] Server running on port:", cfg.AppPort)
 	if err := r.Run(":" + cfg.AppPort); err != nil {
