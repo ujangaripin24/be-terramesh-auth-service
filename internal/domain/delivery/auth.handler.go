@@ -2,24 +2,52 @@ package delivery
 
 import (
 	"encoding/json"
+	"errors"
 	"io"
 	"log"
 	"net/http"
 	"strings"
 
+	"be-terramesh-auth-service/internal/config"
 	"be-terramesh-auth-service/internal/domain/usecase"
 	"be-terramesh-auth-service/internal/shared"
+	interceptor "be-terramesh-auth-service/internal/shared/interceptor"
 
 	"github.com/gin-gonic/gin"
 	"github.com/gin-gonic/gin/binding"
 )
 
+const (
+	RefreshTokenCookieName = "refresh_token"
+	RefreshTokenCookiePath = "/auth"
+	ClientTypeHeaderName   = "X-Client-Type"
+)
+
 type AuthHandler struct {
-	authUsecase usecase.AuthUsecase
+	authUsecase    usecase.AuthUsecase
+	authMiddleware gin.HandlerFunc
+	cookieSecure   bool
+	cookieDomain   string
 }
 
-func NewAuthHandler(authUsecase usecase.AuthUsecase) *AuthHandler {
-	return &AuthHandler{authUsecase: authUsecase}
+func NewAuthHandler(
+	authUsecase usecase.AuthUsecase,
+	authMiddleware gin.HandlerFunc,
+	tokenCfg *config.TokenConfig,
+) *AuthHandler {
+	var cookieSecure bool
+	var cookieDomain string
+	if tokenCfg != nil {
+		cookieSecure = tokenCfg.CookieSecure
+		cookieDomain = tokenCfg.CookieDomain
+	}
+
+	return &AuthHandler{
+		authUsecase:    authUsecase,
+		authMiddleware: authMiddleware,
+		cookieSecure:   cookieSecure,
+		cookieDomain:   cookieDomain,
+	}
 }
 
 func (h *AuthHandler) RegisterRoutes(r *gin.Engine) {
@@ -29,6 +57,9 @@ func (h *AuthHandler) RegisterRoutes(r *gin.Engine) {
 		authGroup.GET("/activation", h.Activate)
 		authGroup.POST("/resend-activation", h.ResendActivation)
 		authGroup.POST("/login", h.Login)
+		authGroup.POST("/refresh", h.RefreshToken)
+		authGroup.POST("/logout", h.Logout)
+		authGroup.GET("/profile", h.authMiddleware, h.GetProfile)
 	}
 }
 
@@ -53,15 +84,11 @@ func (h *AuthHandler) Register(c *gin.Context) {
 		}
 	}
 
-	log.Printf("[auth.handler] activatedUser: %v", req.Email)
-
 	if len(req.Username) >= 3 && len(req.Username) <= 100 {
 		if usernameErr := shared.ValidateUsernameFormat(req.Username); usernameErr != nil {
 			fieldErrors = append(fieldErrors, *usernameErr)
 		}
 	}
-
-	log.Printf("[auth.handler] activatedUser: %v", req.Username)
 
 	if len(req.Password) >= 8 {
 		if passwordErr := shared.ValidatePasswordStrength(req.Password); passwordErr != nil {
@@ -69,24 +96,17 @@ func (h *AuthHandler) Register(c *gin.Context) {
 		}
 	}
 
-	log.Printf("[auth.handler] activatedUser: %v", req.Password)
-
 	if len(fieldErrors) > 0 {
 		shared.ErrorResponse(c, shared.NewValidationError(fieldErrors))
 		return
 	}
 
-	createdUser, err := h.authUsecase.Register(c.Request.Context(), usecase.RegisterInput{
+	_, err := h.authUsecase.Register(c.Request.Context(), usecase.RegisterInput{
 		Username:        req.Username,
 		Email:           req.Email,
 		Password:        req.Password,
 		ConfirmPassword: req.ConfirmPassword,
 	})
-
-	log.Printf("[auth.handler] activatedUser: %v", req.ConfirmPassword)
-
-	log.Printf("[auth.handler] activatedUser: %v", createdUser)
-
 	if err != nil {
 		shared.ErrorResponse(c, err)
 		return
@@ -103,8 +123,7 @@ func (h *AuthHandler) Register(c *gin.Context) {
 func (h *AuthHandler) Activate(c *gin.Context) {
 	token := c.Query("token")
 
-	activatedUser, err := h.authUsecase.ActivateAccount(c.Request.Context(), token)
-	log.Printf("[auth.handler] activatedUser: %v", activatedUser)
+	_, err := h.authUsecase.ActivateAccount(c.Request.Context(), token)
 	if err != nil {
 		shared.ErrorResponse(c, err)
 		return
@@ -126,15 +145,13 @@ func (h *AuthHandler) ResendActivation(c *gin.Context) {
 	}
 
 	req.Email = strings.ToLower(strings.TrimSpace(req.Email))
-	log.Printf("[auth.handler] data email: %s", req.Email)
 
 	if err := binding.Validator.ValidateStruct(&req); err != nil {
 		shared.ErrorResponse(c, shared.ParseBindError(err))
 		return
 	}
 
-	result, err := h.authUsecase.ResendActivation(c.Request.Context(), req.Email)
-	log.Printf("[auth.handler] data result: %v", result)
+	_, err := h.authUsecase.ResendActivation(c.Request.Context(), req.Email)
 	if err != nil {
 		shared.ErrorResponse(c, err)
 		return
@@ -149,6 +166,12 @@ func (h *AuthHandler) ResendActivation(c *gin.Context) {
 }
 
 func (h *AuthHandler) Login(c *gin.Context) {
+	clientType, clientErr := interceptor.ParseClientType(c.GetHeader(ClientTypeHeaderName))
+	if clientErr != nil {
+		shared.ErrorResponse(c, clientErr)
+		return
+	}
+
 	var req LoginRequest
 	if err := decodeStrictJSON(c, &req); err != nil {
 		shared.ErrorResponse(c, err)
@@ -163,21 +186,178 @@ func (h *AuthHandler) Login(c *gin.Context) {
 	}
 
 	result, err := h.authUsecase.Login(c.Request.Context(), usecase.LoginInput{
-		Email:    req.Email,
-		Password: req.Password,
+		Email:      req.Email,
+		Password:   req.Password,
+		ClientType: clientType,
 	})
 	if err != nil {
 		shared.ErrorResponse(c, err)
 		return
 	}
 
-	log.Printf("[auth.handler] Login berhasil untuk user ID: %s", result.ID)
+	log.Printf("[auth.handler] Login berhasil untuk user ID: %s (client: %s)", result.User.ID, result.ClientType)
 
+	if result.ClientType == interceptor.ClientTypeMobile {
+		shared.SuccessResponse(
+			c,
+			http.StatusOK,
+			"[SERVICE-AUTH] Login berhasil",
+			MobileLoginResponse{
+				AccessToken:  result.AccessToken,
+				RefreshToken: result.RefreshToken,
+				TokenType:    "Bearer",
+				ExpiresIn:    result.AccessExpiresIn,
+			},
+		)
+		return
+	}
+
+	h.setRefreshTokenCookie(c, result.RefreshToken, result.RefreshMaxAge)
 	shared.SuccessResponse(
 		c,
 		http.StatusOK,
 		"[SERVICE-AUTH] Login berhasil",
-		ToLoginResponse(result),
+		WebLoginResponse{
+			AccessToken: result.AccessToken,
+			ExpiresIn:   result.AccessExpiresIn,
+		},
+	)
+}
+
+func (h *AuthHandler) GetProfile(c *gin.Context) {
+	userID := interceptor.GetUserIDFromContext(c)
+
+	user, err := h.authUsecase.GetProfile(c.Request.Context(), userID)
+	if err != nil {
+		shared.ErrorResponse(c, err)
+		return
+	}
+
+	shared.SuccessResponse(
+		c,
+		http.StatusOK,
+		"[SERVICE-AUTH] Data profil pengguna berhasil diambil",
+		ToProfileResponse(user),
+	)
+}
+
+func (h *AuthHandler) RefreshToken(c *gin.Context) {
+	clientType, clientErr := interceptor.ParseClientType(c.GetHeader(ClientTypeHeaderName))
+	if clientErr != nil {
+		shared.ErrorResponse(c, clientErr)
+		return
+	}
+
+	var rawRefreshToken string
+
+	if clientType == interceptor.ClientTypeMobile {
+		var req RefreshTokenRequest
+		if err := decodeStrictJSON(c, &req); err != nil {
+			shared.ErrorResponse(c, err)
+			return
+		}
+		if err := binding.Validator.ValidateStruct(&req); err != nil {
+			shared.ErrorResponse(c, shared.ParseBindError(err))
+			return
+		}
+		rawRefreshToken = strings.TrimSpace(req.RefreshToken)
+	} else {
+		cookieToken, err := c.Cookie(RefreshTokenCookieName)
+		if err != nil || strings.TrimSpace(cookieToken) == "" {
+			shared.ErrorResponse(c, shared.ErrMissingRefreshToken)
+			return
+		}
+		rawRefreshToken = strings.TrimSpace(cookieToken)
+	}
+
+	result, err := h.authUsecase.RefreshToken(c.Request.Context(), rawRefreshToken, clientType)
+	if err != nil {
+		if clientType == interceptor.ClientTypeWeb {
+			h.clearRefreshTokenCookie(c)
+		}
+		shared.ErrorResponse(c, err)
+		return
+	}
+
+	shared.SuccessResponse(
+		c,
+		http.StatusOK,
+		"[SERVICE-AUTH] Access token berhasil diperbarui",
+		RefreshTokenResponse{
+			AccessToken: result.AccessToken,
+			ExpiresIn:   result.AccessExpiresIn,
+		},
+	)
+}
+
+func (h *AuthHandler) Logout(c *gin.Context) {
+	clientType, clientErr := interceptor.ParseClientType(c.GetHeader(ClientTypeHeaderName))
+	if clientErr != nil {
+		shared.ErrorResponse(c, clientErr)
+		return
+	}
+
+	rawAccessToken := interceptor.ExtractBearerToken(c.GetHeader("Authorization"))
+	var rawRefreshToken string
+
+	if clientType == interceptor.ClientTypeMobile {
+		if c.Request.Body != nil {
+			var req LogoutRequest
+			dec := json.NewDecoder(c.Request.Body)
+			dec.DisallowUnknownFields()
+			if err := dec.Decode(&req); err != nil && !errors.Is(err, io.EOF) {
+				shared.ErrorResponse(c, shared.ParseBindError(err))
+				return
+			}
+			rawRefreshToken = strings.TrimSpace(req.RefreshToken)
+		}
+	} else {
+		if cookieToken, err := c.Cookie(RefreshTokenCookieName); err == nil {
+			rawRefreshToken = strings.TrimSpace(cookieToken)
+		}
+		h.clearRefreshTokenCookie(c)
+	}
+
+	if err := h.authUsecase.Logout(c.Request.Context(), usecase.LogoutInput{
+		RawAccessToken:  rawAccessToken,
+		RawRefreshToken: rawRefreshToken,
+		ClientType:      clientType,
+	}); err != nil {
+		shared.ErrorResponse(c, err)
+		return
+	}
+
+	shared.SuccessResponse(
+		c,
+		http.StatusOK,
+		"[SERVICE-AUTH] Logout berhasil",
+		nil,
+	)
+}
+
+func (h *AuthHandler) setRefreshTokenCookie(c *gin.Context, token string, maxAge int) {
+	c.SetSameSite(http.SameSiteLaxMode)
+	c.SetCookie(
+		RefreshTokenCookieName,
+		token,
+		maxAge,
+		RefreshTokenCookiePath,
+		h.cookieDomain,
+		h.cookieSecure,
+		true,
+	)
+}
+
+func (h *AuthHandler) clearRefreshTokenCookie(c *gin.Context) {
+	c.SetSameSite(http.SameSiteLaxMode)
+	c.SetCookie(
+		RefreshTokenCookieName,
+		"",
+		-1,
+		RefreshTokenCookiePath,
+		h.cookieDomain,
+		h.cookieSecure,
+		true,
 	)
 }
 

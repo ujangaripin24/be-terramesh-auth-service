@@ -71,6 +71,46 @@ var (
 		Code:       "INVALID_CREDENTIALS",
 		Message:    "Email atau password salah",
 	}
+	ErrMissingAuthToken = &AppError{
+		StatusCode: http.StatusUnauthorized,
+		Code:       "MISSING_AUTH_TOKEN",
+		Message:    "Token otorisasi (Bearer token) wajib disertakan",
+	}
+	ErrInvalidAccessToken = &AppError{
+		StatusCode: http.StatusUnauthorized,
+		Code:       "INVALID_ACCESS_TOKEN",
+		Message:    "Access token tidak valid",
+	}
+	ErrExpiredAccessToken = &AppError{
+		StatusCode: http.StatusUnauthorized,
+		Code:       "ACCESS_TOKEN_EXPIRED",
+		Message:    "Access token sudah kedaluwarsa, silakan lakukan refresh token",
+	}
+	ErrRevokedAccessToken = &AppError{
+		StatusCode: http.StatusUnauthorized,
+		Code:       "ACCESS_TOKEN_REVOKED",
+		Message:    "Sesi Anda telah berakhir atau akun login di perangkat lain, silakan login kembali",
+	}
+	ErrMissingRefreshToken = &AppError{
+		StatusCode: http.StatusUnauthorized,
+		Code:       "MISSING_REFRESH_TOKEN",
+		Message:    "Refresh token tidak ditemukan, silakan login kembali",
+	}
+	ErrInvalidRefreshToken = &AppError{
+		StatusCode: http.StatusUnauthorized,
+		Code:       "INVALID_REFRESH_TOKEN",
+		Message:    "Refresh token tidak valid atau sudah kedaluwarsa, silakan login kembali",
+	}
+	ErrSessionExpired = &AppError{
+		StatusCode: http.StatusUnauthorized,
+		Code:       "SESSION_EXPIRED",
+		Message:    "Sesi login telah berakhir atau akun telah login di perangkat lain, silakan login kembali",
+	}
+	ErrAccountInactive = &AppError{
+		StatusCode: http.StatusForbidden,
+		Code:       "ACCOUNT_INACTIVE",
+		Message:    "Akun Anda belum aktif",
+	}
 	ErrDatabaseUnavailable = &AppError{
 		StatusCode: http.StatusServiceUnavailable,
 		Code:       "DATABASE_UNAVAILABLE",

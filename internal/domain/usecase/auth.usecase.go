@@ -12,6 +12,7 @@ import (
 	"be-terramesh-auth-service/internal/domain/entity"
 	"be-terramesh-auth-service/internal/domain/repository"
 	"be-terramesh-auth-service/internal/shared"
+	interceptor "be-terramesh-auth-service/internal/shared/interceptor"
 
 	"golang.org/x/crypto/bcrypt"
 )
@@ -29,22 +30,50 @@ type ResendActivationOutput struct {
 }
 
 type LoginInput struct {
-	Email    string
-	Password string
+	Email      string
+	Password   string
+	ClientType string
+}
+
+type LoginOutput struct {
+	User             *entity.Auth
+	AccessToken      string
+	RefreshToken     string
+	ClientType       string
+	AccessExpiresIn  int
+	RefreshMaxAge    int
+	AccessExpiresAt  time.Time
+	RefreshExpiresAt time.Time
+}
+
+type RefreshTokenOutput struct {
+	AccessToken     string
+	AccessExpiresIn int
+	AccessExpiresAt time.Time
+}
+
+type LogoutInput struct {
+	RawAccessToken  string
+	RawRefreshToken string
+	ClientType      string
 }
 
 type AuthUsecase interface {
 	Register(ctx context.Context, input RegisterInput) (*entity.Auth, error)
 	ActivateAccount(ctx context.Context, token string) (*entity.Auth, error)
 	ResendActivation(ctx context.Context, email string) (*ResendActivationOutput, error)
-	Login(ctx context.Context, input LoginInput) (*entity.Auth, error)
+	Login(ctx context.Context, input LoginInput) (*LoginOutput, error)
+	GetProfile(ctx context.Context, userUUID string) (*entity.Auth, error)
+	RefreshToken(ctx context.Context, rawRefreshToken, clientType string) (*RefreshTokenOutput, error)
+	Logout(ctx context.Context, input LogoutInput) error
 }
 
 type authUsecase struct {
 	authRepo       repository.AuthRepository
 	activationRepo repository.ActivationCacheRepository
-
+	sessionRepo    repository.SessionCacheRepository
 	mailer         shared.Mailer
+	tokenCfg       *config.TokenConfig
 	appBaseURL     string
 	activationTTL  time.Duration
 	resendCooldown time.Duration
@@ -53,8 +82,10 @@ type authUsecase struct {
 func NewAuthUsecase(
 	authRepo repository.AuthRepository,
 	activationRepo repository.ActivationCacheRepository,
+	sessionRepo repository.SessionCacheRepository,
 	mailer shared.Mailer,
 	mailerCfg *config.MailerConfig,
+	tokenCfg *config.TokenConfig,
 ) AuthUsecase {
 	baseURL := "http://localhost:8420"
 	activationTTL := 5 * time.Minute
@@ -75,7 +106,9 @@ func NewAuthUsecase(
 	return &authUsecase{
 		authRepo:       authRepo,
 		activationRepo: activationRepo,
+		sessionRepo:    sessionRepo,
 		mailer:         mailer,
+		tokenCfg:       tokenCfg,
 		appBaseURL:     baseURL,
 		activationTTL:  activationTTL,
 		resendCooldown: resendCooldown,
@@ -246,20 +279,13 @@ func (u *authUsecase) ResendActivation(ctx context.Context, rawEmail string) (*R
 	}, nil
 }
 
-func (u *authUsecase) rollbackCreatedUser(userID, token string) {
-	cleanupCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-
-	if token != "" {
-		_ = u.activationRepo.DeleteActivationToken(cleanupCtx, token, userID)
+func (u *authUsecase) Login(ctx context.Context, input LoginInput) (*LoginOutput, error) {
+	clientType, clientErr := interceptor.ParseClientType(input.ClientType)
+	if clientErr != nil {
+		return nil, clientErr
 	}
-	if userID != "" {
-		_ = u.authRepo.DeleteByID(cleanupCtx, userID)
-	}
-}
 
-func (u *authUsecase) Login(ctx context.Context, input LoginInput) (*entity.Auth, error) {
-	email := strings.TrimSpace(input.Email)
+	email := strings.ToLower(strings.TrimSpace(input.Email))
 	password := input.Password
 
 	if validationErrs := validateLogin(email, password); len(validationErrs) > 0 {
@@ -282,7 +308,195 @@ func (u *authUsecase) Login(ctx context.Context, input LoginInput) (*entity.Auth
 		return nil, shared.ErrAccountNotActivated
 	}
 
+	sessionID, err := interceptor.GenerateRandomID()
+	if err != nil {
+		return nil, shared.NewInternalError("Gagal membuat sesi login", err)
+	}
+
+	accessToken, accessJTI, accessExp, err := interceptor.GenerateAccessToken(
+		user.ID,
+		u.tokenCfg.AccessSecret,
+		u.tokenCfg.AccessTTL,
+	)
+	if err != nil {
+		return nil, shared.NewInternalError("Gagal menerbitkan access token", err)
+	}
+
+	refreshToken, refreshExp, err := interceptor.GenerateRefreshToken(
+		user.ID,
+		sessionID,
+		clientType,
+		u.tokenCfg.RefreshSecret,
+		u.tokenCfg.RefreshTTL,
+	)
+	if err != nil {
+		return nil, shared.NewInternalError("Gagal menerbitkan refresh token", err)
+	}
+
+	if err := u.sessionRepo.SaveSessionAndRevokePrevious(
+		ctx,
+		user.ID,
+		clientType,
+		sessionID,
+		accessJTI,
+		u.tokenCfg.RefreshTTL,
+		u.tokenCfg.AccessTTL,
+	); err != nil {
+		return nil, err
+	}
+
+	return &LoginOutput{
+		User:             user,
+		AccessToken:      accessToken,
+		RefreshToken:     refreshToken,
+		ClientType:       clientType,
+		AccessExpiresIn:  int(u.tokenCfg.AccessTTL.Seconds()),
+		RefreshMaxAge:    int(u.tokenCfg.RefreshTTL.Seconds()),
+		AccessExpiresAt:  accessExp,
+		RefreshExpiresAt: refreshExp,
+	}, nil
+}
+
+func (u *authUsecase) GetProfile(ctx context.Context, userUUID string) (*entity.Auth, error) {
+	cleanID := strings.TrimSpace(userUUID)
+	if cleanID == "" {
+		return nil, shared.ErrMissingAuthToken
+	}
+
+	user, err := u.authRepo.FindByID(ctx, cleanID)
+	if err != nil {
+		return nil, err
+	}
+
+	if !user.IsActive {
+		return nil, shared.ErrAccountInactive
+	}
+
 	return user, nil
+}
+
+func (u *authUsecase) RefreshToken(ctx context.Context, rawRefreshToken, rawClientType string) (*RefreshTokenOutput, error) {
+	clientType, clientErr := interceptor.ParseClientType(rawClientType)
+	if clientErr != nil {
+		return nil, clientErr
+	}
+
+	cleanRefresh := strings.TrimSpace(rawRefreshToken)
+	if cleanRefresh == "" {
+		return nil, shared.ErrMissingRefreshToken
+	}
+
+	claims, err := interceptor.VerifyRefreshToken(cleanRefresh, u.tokenCfg.RefreshSecret)
+	if err != nil {
+		return nil, err
+	}
+
+	if claims.ClientType != clientType {
+		return nil, shared.ErrInvalidRefreshToken
+	}
+
+	session, err := u.sessionRepo.GetSession(ctx, claims.Subject, clientType)
+	if err != nil {
+		return nil, err
+	}
+	if session == nil || session.SessionID != claims.SessionID {
+		return nil, shared.ErrSessionExpired
+	}
+
+	user, err := u.authRepo.FindByID(ctx, claims.Subject)
+	if err != nil {
+		return nil, err
+	}
+	if !user.IsActive {
+		return nil, shared.ErrAccountInactive
+	}
+
+	newAccessToken, newJTI, accessExp, err := interceptor.GenerateAccessToken(
+		user.ID,
+		u.tokenCfg.AccessSecret,
+		u.tokenCfg.AccessTTL,
+	)
+	if err != nil {
+		return nil, shared.NewInternalError("Gagal menerbitkan access token baru", err)
+	}
+
+	if err := u.sessionRepo.UpdateSessionAccessJTI(ctx, user.ID, clientType, claims.SessionID, newJTI); err != nil {
+		return nil, err
+	}
+
+	return &RefreshTokenOutput{
+		AccessToken:     newAccessToken,
+		AccessExpiresIn: int(u.tokenCfg.AccessTTL.Seconds()),
+		AccessExpiresAt: accessExp,
+	}, nil
+}
+
+func (u *authUsecase) Logout(ctx context.Context, input LogoutInput) error {
+	clientType, clientErr := interceptor.ParseClientType(input.ClientType)
+	if clientErr != nil {
+		return clientErr
+	}
+
+	rawAccess := strings.TrimSpace(input.RawAccessToken)
+	rawRefresh := strings.TrimSpace(input.RawRefreshToken)
+
+	if rawAccess == "" && rawRefresh == "" {
+		return shared.ErrMissingAuthToken
+	}
+
+	var userID string
+	var blacklistedJTI string
+
+	if rawAccess != "" {
+		if accessClaims, err := interceptor.VerifyAccessToken(rawAccess, u.tokenCfg.AccessSecret); err == nil {
+			userID = accessClaims.Subject
+			remaining := time.Until(accessClaims.ExpiresAt.Time)
+			if remaining > 0 {
+				if err := u.sessionRepo.BlacklistAccessToken(ctx, accessClaims.ID, remaining); err != nil {
+					return err
+				}
+				blacklistedJTI = accessClaims.ID
+			}
+		}
+	}
+
+	if rawRefresh != "" {
+		if refreshClaims, err := interceptor.VerifyRefreshToken(rawRefresh, u.tokenCfg.RefreshSecret); err == nil {
+			if userID == "" {
+				userID = refreshClaims.Subject
+			}
+			if refreshClaims.ClientType != "" {
+				clientType = refreshClaims.ClientType
+			}
+		}
+	}
+
+	if userID == "" {
+		return shared.ErrInvalidAccessToken
+	}
+
+	deletedSession, err := u.sessionRepo.DeleteSession(ctx, userID, clientType)
+	if err != nil {
+		return err
+	}
+
+	if deletedSession != nil && deletedSession.LastAccessJTI != "" && deletedSession.LastAccessJTI != blacklistedJTI {
+		_ = u.sessionRepo.BlacklistAccessToken(ctx, deletedSession.LastAccessJTI, u.tokenCfg.AccessTTL)
+	}
+
+	return nil
+}
+
+func (u *authUsecase) rollbackCreatedUser(userID, token string) {
+	cleanupCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	if token != "" {
+		_ = u.activationRepo.DeleteActivationToken(cleanupCtx, token, userID)
+	}
+	if userID != "" {
+		_ = u.authRepo.DeleteByID(cleanupCtx, userID)
+	}
 }
 
 func validateEmailOnly(email string) *shared.ValidationFieldError {

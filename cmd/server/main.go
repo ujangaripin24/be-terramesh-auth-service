@@ -12,6 +12,7 @@ import (
 	"be-terramesh-auth-service/internal/domain/repository"
 	"be-terramesh-auth-service/internal/domain/usecase"
 	"be-terramesh-auth-service/internal/shared"
+	interceptor "be-terramesh-auth-service/internal/shared/interceptor"
 
 	"github.com/gin-gonic/gin"
 )
@@ -49,12 +50,21 @@ func main() {
 		log.Fatalf("[CONFIG] Gagal memuat konfigurasi Mailer: %v", err)
 	}
 
+	// jwt token config
+	tokenCfg, err := config.LoadTokenConfig()
+	if err != nil {
+		log.Fatalf("[CONFIG] Gagal memuat konfigurasi Token JWT: %v", err)
+	}
+
 	// dependency injection (clean architecture)
 	authRepo := repository.NewPostgresAuthRepository(db)
 	activationRepo := repository.NewRedisActivationRepository(rdb)
+	sessionRepo := repository.NewRedisSessionRepository(rdb)
 	mailer := shared.NewGomailMailer(mailerCfg)
-	authUsecase := usecase.NewAuthUsecase(authRepo, activationRepo, mailer, mailerCfg)
-	authHandler := delivery.NewAuthHandler(authUsecase)
+
+	authMiddleware := interceptor.VerifyTokenMiddleware(tokenCfg.AccessSecret, sessionRepo)
+	authUsecase := usecase.NewAuthUsecase(authRepo, activationRepo, sessionRepo, mailer, mailerCfg, tokenCfg)
+	authHandler := delivery.NewAuthHandler(authUsecase, authMiddleware, tokenCfg)
 
 	r := gin.Default()
 
