@@ -290,6 +290,33 @@ func (h *AuthHandler) RefreshToken(c *gin.Context) {
 	)
 }
 
+func (h *AuthHandler) SuperadminOnly(c *gin.Context) {
+	shared.SuccessResponse(
+		c,
+		http.StatusOK,
+		"[SERVICE-AUTH] Superadmin only",
+		nil,
+	)
+}
+
+func (h *AuthHandler) AdminOnly(c *gin.Context) {
+	shared.SuccessResponse(
+		c,
+		http.StatusOK,
+		"[SERVICE-AUTH] Superadmin only",
+		nil,
+	)
+}
+
+func (h *AuthHandler) AdminAndSuperadminOnly(c *gin.Context) {
+	shared.SuccessResponse(
+		c,
+		http.StatusOK,
+		"[SERVICE-AUTH] Admin and superadmin only",
+		nil,
+	)
+}
+
 func (h *AuthHandler) Logout(c *gin.Context) {
 	clientType, clientErr := interceptor.ParseClientType(c.GetHeader(ClientTypeHeaderName))
 	if clientErr != nil {
