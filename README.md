@@ -29,3 +29,18 @@ be-terramesh-auth-service/
 ```
 
 ---
+
+### 2. Migraton
+
+***Membuat migrasi baru***
+```
+migrate create -ext sql -dir migrations -seq <table-name>
+```
+***Mengecek ulang versi migrasi***
+```
+migrate --database "postgres://postgres:xxxx@0.0.0.0:9500 db_auth_terramesh?sslmode=disable" -path migrations version
+```
+***Meng-apply migrasi***
+```
+migrate --database "postgres://postgres:xxxx@0.0.0.0:9500 db_auth_terramesh?sslmode=disable" -path migrations up
+```
