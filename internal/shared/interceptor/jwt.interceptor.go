@@ -20,6 +20,7 @@ const (
 )
 
 type AccessTokenClaims struct {
+	Role string `json:"role"`
 	jwt.RegisteredClaims
 }
 
@@ -52,16 +53,22 @@ func GenerateRandomID() (string, error) {
 	return hex.EncodeToString(b), nil
 }
 
-func GenerateAccessToken(userUUID, accessSecret string, ttl time.Duration) (string, string, time.Time, error) {
+func GenerateAccessToken(userUUID, userRole, accessSecret string, ttl time.Duration) (string, string, time.Time, error) {
 	jti, err := GenerateRandomID()
 	if err != nil {
 		return "", "", time.Time{}, err
+	}
+
+	normalizedRole := strings.ToUpper(strings.TrimSpace(userRole))
+	if normalizedRole == "" {
+		normalizedRole = RoleUser
 	}
 
 	now := time.Now()
 	expiresAt := now.Add(ttl)
 
 	claims := AccessTokenClaims{
+		Role: normalizedRole,
 		RegisteredClaims: jwt.RegisteredClaims{
 			Subject:   userUUID,
 			ID:        jti,
@@ -98,7 +105,7 @@ func VerifyAccessToken(tokenStr, accessSecret string) (*AccessTokenClaims, error
 		return nil, shared.ErrInvalidAccessToken
 	}
 
-	if !parsed.Valid || claims.Subject == "" || claims.ID == "" || claims.ExpiresAt == nil {
+	if !parsed.Valid || claims.Subject == "" || claims.Role == "" || claims.ID == "" || claims.ExpiresAt == nil {
 		return nil, shared.ErrInvalidAccessToken
 	}
 

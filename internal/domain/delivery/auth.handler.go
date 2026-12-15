@@ -60,6 +60,10 @@ func (h *AuthHandler) RegisterRoutes(r *gin.Engine) {
 		authGroup.POST("/refresh", h.RefreshToken)
 		authGroup.POST("/logout", h.Logout)
 		authGroup.GET("/profile", h.authMiddleware, h.GetProfile)
+		authGroup.GET("/adminonly", h.authMiddleware, interceptor.RequireRoles(interceptor.RoleAdmin), h.AdminOnly)
+		authGroup.GET("/superadminonly", h.authMiddleware, interceptor.RequireRoles(interceptor.RoleSuperAdmin), h.SuperadminOnly)
+		authGroup.GET("/superandadmin", h.authMiddleware, interceptor.RequireRoles(interceptor.RoleSuperAdmin, interceptor.RoleAdmin), h.AdminAndSuperadminOnly)
+		authGroup.GET("/useronly", h.authMiddleware, interceptor.RequireRoles(interceptor.RoleUser), h.UserOnly)
 	}
 }
 
@@ -303,7 +307,7 @@ func (h *AuthHandler) AdminOnly(c *gin.Context) {
 	shared.SuccessResponse(
 		c,
 		http.StatusOK,
-		"[SERVICE-AUTH] Superadmin only",
+		"[SERVICE-AUTH] Admin only",
 		nil,
 	)
 }
@@ -313,6 +317,15 @@ func (h *AuthHandler) AdminAndSuperadminOnly(c *gin.Context) {
 		c,
 		http.StatusOK,
 		"[SERVICE-AUTH] Admin and superadmin only",
+		nil,
+	)
+}
+
+func (h *AuthHandler) UserOnly(c *gin.Context) {
+	shared.SuccessResponse(
+		c,
+		http.StatusOK,
+		"[SERVICE-AUTH] User only",
 		nil,
 	)
 }

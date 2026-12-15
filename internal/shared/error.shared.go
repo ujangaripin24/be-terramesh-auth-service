@@ -111,6 +111,11 @@ var (
 		Code:       "ACCOUNT_INACTIVE",
 		Message:    "Akun Anda belum aktif",
 	}
+	ErrForbiddenAccess = &AppError{
+		StatusCode: http.StatusForbidden,
+		Code:       "FORBIDDEN_ACCESS",
+		Message:    "Akses ditolak, role Anda tidak memiliki izin untuk mengakses endpoint ini",
+	}
 	ErrDatabaseUnavailable = &AppError{
 		StatusCode: http.StatusServiceUnavailable,
 		Code:       "DATABASE_UNAVAILABLE",

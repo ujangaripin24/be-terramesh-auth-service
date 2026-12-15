@@ -315,6 +315,7 @@ func (u *authUsecase) Login(ctx context.Context, input LoginInput) (*LoginOutput
 
 	accessToken, accessJTI, accessExp, err := interceptor.GenerateAccessToken(
 		user.ID,
+		string(user.Role),
 		u.tokenCfg.AccessSecret,
 		u.tokenCfg.AccessTTL,
 	)
@@ -413,6 +414,7 @@ func (u *authUsecase) RefreshToken(ctx context.Context, rawRefreshToken, rawClie
 
 	newAccessToken, newJTI, accessExp, err := interceptor.GenerateAccessToken(
 		user.ID,
+		string(user.Role),
 		u.tokenCfg.AccessSecret,
 		u.tokenCfg.AccessTTL,
 	)

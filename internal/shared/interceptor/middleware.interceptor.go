@@ -11,6 +11,7 @@ import (
 
 const (
 	ContextUserIDKey   = "user_id"
+	ContextUserRoleKey = "user_role"
 	ContextTokenJTIKey = "token_jti"
 	ContextTokenExpKey = "token_exp"
 )
@@ -62,6 +63,7 @@ func VerifyTokenMiddleware(accessSecret string, blacklistChecker TokenBlacklistC
 		}
 
 		c.Set(ContextUserIDKey, claims.Subject)
+		c.Set(ContextUserRoleKey, strings.ToUpper(strings.TrimSpace(claims.Role)))
 		c.Set(ContextTokenJTIKey, claims.ID)
 		c.Set(ContextTokenExpKey, claims.ExpiresAt.Time)
 		c.Next()
@@ -75,6 +77,15 @@ func GetUserIDFromContext(c *gin.Context) string {
 	}
 	userID, _ := val.(string)
 	return userID
+}
+
+func GetUserRoleFromContext(c *gin.Context) string {
+	val, exists := c.Get(ContextUserRoleKey)
+	if !exists {
+		return ""
+	}
+	role, _ := val.(string)
+	return role
 }
 
 func GetTokenInfoFromContext(c *gin.Context) (string, time.Time) {
