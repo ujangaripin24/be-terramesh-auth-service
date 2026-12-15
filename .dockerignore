@@ -1,0 +1,33 @@
+# Version control & ignore files
+**/.git
+**/.gitignore
+**/.dockerignore
+
+# Dependencies & caches
+**/node_modules
+**/__pycache__
+**/.venv
+
+# Secrets & local environment
+**/.env
+**/.env.*
+
+# Logs & temporary files
+**/*.log
+**/npm-debug.log*
+.DS_Store
+Thumbs.db
+
+# IDE & editor settings
+**/.vscode
+**/.idea
+**/*.swp
+
+# Tests, docs, and CI/CD (not needed in production image)
+**/coverage
+**/test
+**/tests
+**/*.test.js
+README.md
+docs
+.github
