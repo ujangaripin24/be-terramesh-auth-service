@@ -19,7 +19,7 @@ import (
 
 const (
 	RefreshTokenCookieName = "refresh_token"
-	RefreshTokenCookiePath = "/auth"
+	RefreshTokenCookiePath = "/"
 	ClientTypeHeaderName   = "X-Client-Type"
 )
 
