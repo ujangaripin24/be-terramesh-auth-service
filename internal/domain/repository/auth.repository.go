@@ -7,6 +7,7 @@ import (
 	"log"
 	"strings"
 
+	"be-terramesh-auth-service/internal/database"
 	"be-terramesh-auth-service/internal/domain/entity"
 	"be-terramesh-auth-service/internal/shared"
 
@@ -20,6 +21,7 @@ type AuthRepository interface {
 	FindByEmail(ctx context.Context, email string) (*entity.Auth, error)
 	FindByID(ctx context.Context, id string) (*entity.Auth, error)
 	ActivateUser(ctx context.Context, id string) (*entity.Auth, error)
+	ActivateUserWithOutbox(ctx context.Context, id, topic, producerName string) (*entity.Auth, error)
 	DeleteByID(ctx context.Context, id string) error
 }
 
@@ -225,6 +227,109 @@ func (r *postgresAuthRepository) ActivateUser(ctx context.Context, id string) (*
 			return nil, shared.ErrUserNotFound
 		}
 		return nil, shared.NewInternalError("Gagal mengaktifkan akun pengguna", err)
+	}
+
+	return updated, nil
+}
+
+// ActivateUserWithOutbox menjalankan UPDATE tbl_auth (is_active = TRUE) dan INSERT tbl_outbox
+// dalam 1 transaksi SQL atomik (Transactional Outbox Pattern — bebas Dual-Write Problem).
+func (r *postgresAuthRepository) ActivateUserWithOutbox(
+	ctx context.Context,
+	id, topic, producerName string,
+) (*entity.Auth, error) {
+	if r.db == nil {
+		return nil, shared.ErrDatabaseUnavailable
+	}
+
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, shared.NewInternalError("Gagal memulai transaksi aktivasi pengguna", err)
+	}
+	defer func() {
+		_ = tx.Rollback()
+	}()
+
+	const updateAuthQuery = `
+		UPDATE tbl_auth
+		SET is_active = TRUE,
+		    event_type = $2,
+		    updated_at = NOW()
+		WHERE id = $1
+		RETURNING id, event_type, username, email, role, provider, is_active, created_at, updated_at
+	`
+
+	updated := &entity.Auth{}
+	err = tx.QueryRowContext(ctx, updateAuthQuery, id, entity.EventUserActivated).Scan(
+		&updated.ID,
+		&updated.EventType,
+		&updated.Username,
+		&updated.Email,
+		&updated.Role,
+		&updated.Provider,
+		&updated.IsActive,
+		&updated.CreatedAt,
+		&updated.UpdatedAt,
+	)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, shared.ErrUserNotFound
+		}
+		return nil, shared.NewInternalError("Gagal mengaktifkan akun pengguna", err)
+	}
+
+	var outboxID string
+	if err := tx.QueryRowContext(ctx, `SELECT gen_random_uuid()`).Scan(&outboxID); err != nil {
+		return nil, shared.NewInternalError("Gagal membuat ID event outbox", err)
+	}
+
+	eventData := entity.UserActivatedEventData{
+		ID:        updated.ID,
+		Username:  updated.Username,
+		Email:     updated.Email,
+		Role:      string(updated.Role),
+		Provider:  string(updated.Provider),
+		IsActive:  updated.IsActive,
+		CreatedAt: updated.CreatedAt.UTC(),
+		UpdatedAt: updated.UpdatedAt.UTC(),
+	}
+
+	payload, err := database.BuildEventEnvelope(
+		outboxID,
+		entity.EventUserActivated,
+		producerName,
+		entity.UserActivatedSchemaVersion,
+		eventData,
+	)
+	if err != nil {
+		return nil, shared.NewInternalError("Gagal menyiapkan payload event aktivasi", err)
+	}
+
+	const insertOutboxQuery = `
+		INSERT INTO tbl_outbox (
+			id,
+			aggregate_id,
+			topic,
+			event_type,
+			payload,
+			status
+		)
+		VALUES ($1, $2, $3, $4, $5, 'PENDING')
+	`
+	if _, err := tx.ExecContext(
+		ctx,
+		insertOutboxQuery,
+		outboxID,
+		updated.ID,
+		topic,
+		entity.EventUserActivated,
+		payload,
+	); err != nil {
+		return nil, shared.NewInternalError("Gagal mencatat event aktivasi ke tbl_outbox", err)
+	}
+
+	if err := tx.Commit(); err != nil {
+		return nil, shared.NewInternalError("Gagal menyelesaikan transaksi aktivasi pengguna", err)
 	}
 
 	return updated, nil

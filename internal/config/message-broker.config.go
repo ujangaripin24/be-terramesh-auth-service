@@ -7,13 +7,16 @@ import (
 	"github.com/joho/godotenv"
 )
 
+const DefaultAuthEventsTopic = "terramesh.auth.user.events"
+
 type KafkaConfig struct {
-	Host     string
-	Port     string
-	Brokers  []string
-	Username string
-	Password string
-	ClientID string
+	Host            string
+	Port            string
+	Brokers         []string
+	Username        string
+	Password        string
+	ClientID        string
+	AuthEventsTopic string
 }
 
 func LoadKafkaConfig() (*KafkaConfig, error) {
@@ -42,13 +45,15 @@ func LoadKafkaConfig() (*KafkaConfig, error) {
 	}
 
 	clientID := strings.TrimSpace(getEnv("KAFKA_CLIENT_ID", "terramesh-auth-service"))
+	authEventsTopic := strings.TrimSpace(getEnv("KAFKA_TOPIC_AUTH_EVENTS", DefaultAuthEventsTopic))
 
 	return &KafkaConfig{
-		Host:     host,
-		Port:     port,
-		Brokers:  brokers,
-		Username: username,
-		Password: password,
-		ClientID: clientID,
+		Host:            host,
+		Port:            port,
+		Brokers:         brokers,
+		Username:        username,
+		Password:        password,
+		ClientID:        clientID,
+		AuthEventsTopic: authEventsTopic,
 	}, nil
 }

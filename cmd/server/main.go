@@ -1,9 +1,12 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"log"
 	"net/http"
+	"os/signal"
+	"syscall"
 	"time"
 
 	"be-terramesh-auth-service/internal/config"
@@ -18,6 +21,9 @@ import (
 )
 
 func main() {
+	appCtx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+
 	// database
 	cfg, err := config.LoadDatabaseConfig()
 	if err != nil {
@@ -71,12 +77,25 @@ func main() {
 
 	// dependency injection (clean architecture)
 	authRepo := repository.NewPostgresAuthRepository(db)
+	outboxRepo := repository.NewPostgresOutboxRepository(db)
 	activationRepo := repository.NewRedisActivationRepository(rdb)
 	sessionRepo := repository.NewRedisSessionRepository(rdb)
 	mailer := shared.NewGomailMailer(mailerCfg)
 
+	outboxWorker := usecase.NewOutboxWorker(outboxRepo, kafkaClient, kafkaCfg.ClientID)
+	go outboxWorker.Start(appCtx)
+
 	authMiddleware := interceptor.VerifyTokenMiddleware(tokenCfg.AccessSecret, sessionRepo)
-	authUsecase := usecase.NewAuthUsecase(authRepo, activationRepo, sessionRepo, mailer, mailerCfg, tokenCfg)
+	authUsecase := usecase.NewAuthUsecase(
+		authRepo,
+		activationRepo,
+		sessionRepo,
+		mailer,
+		mailerCfg,
+		tokenCfg,
+		kafkaCfg,
+		outboxWorker,
+	)
 	authHandler := delivery.NewAuthHandler(authUsecase, authMiddleware, tokenCfg)
 
 	r := gin.Default()

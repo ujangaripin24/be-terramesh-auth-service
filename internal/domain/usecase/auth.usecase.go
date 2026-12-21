@@ -69,14 +69,17 @@ type AuthUsecase interface {
 }
 
 type authUsecase struct {
-	authRepo       repository.AuthRepository
-	activationRepo repository.ActivationCacheRepository
-	sessionRepo    repository.SessionCacheRepository
-	mailer         shared.Mailer
-	tokenCfg       *config.TokenConfig
-	appBaseURL     string
-	activationTTL  time.Duration
-	resendCooldown time.Duration
+	authRepo        repository.AuthRepository
+	activationRepo  repository.ActivationCacheRepository
+	sessionRepo     repository.SessionCacheRepository
+	mailer          shared.Mailer
+	tokenCfg        *config.TokenConfig
+	outboxNotifier  OutboxNotifier
+	authEventsTopic string
+	producerName    string
+	appBaseURL      string
+	activationTTL   time.Duration
+	resendCooldown  time.Duration
 }
 
 func NewAuthUsecase(
@@ -86,10 +89,14 @@ func NewAuthUsecase(
 	mailer shared.Mailer,
 	mailerCfg *config.MailerConfig,
 	tokenCfg *config.TokenConfig,
+	kafkaCfg *config.KafkaConfig,
+	outboxNotifier OutboxNotifier,
 ) AuthUsecase {
 	baseURL := "http://localhost:8420"
 	activationTTL := 5 * time.Minute
 	resendCooldown := 60 * time.Second
+	authEventsTopic := config.DefaultAuthEventsTopic
+	producerName := "terramesh-auth-service"
 
 	if mailerCfg != nil {
 		if mailerCfg.AppBaseURL != "" {
@@ -103,15 +110,27 @@ func NewAuthUsecase(
 		}
 	}
 
+	if kafkaCfg != nil {
+		if kafkaCfg.AuthEventsTopic != "" {
+			authEventsTopic = kafkaCfg.AuthEventsTopic
+		}
+		if kafkaCfg.ClientID != "" {
+			producerName = kafkaCfg.ClientID
+		}
+	}
+
 	return &authUsecase{
-		authRepo:       authRepo,
-		activationRepo: activationRepo,
-		sessionRepo:    sessionRepo,
-		mailer:         mailer,
-		tokenCfg:       tokenCfg,
-		appBaseURL:     baseURL,
-		activationTTL:  activationTTL,
-		resendCooldown: resendCooldown,
+		authRepo:        authRepo,
+		activationRepo:  activationRepo,
+		sessionRepo:     sessionRepo,
+		mailer:          mailer,
+		tokenCfg:        tokenCfg,
+		outboxNotifier:  outboxNotifier,
+		authEventsTopic: authEventsTopic,
+		producerName:    producerName,
+		appBaseURL:      baseURL,
+		activationTTL:   activationTTL,
+		resendCooldown:  resendCooldown,
 	}
 }
 
@@ -218,12 +237,16 @@ func (u *authUsecase) ActivateAccount(ctx context.Context, token string) (*entit
 		return nil, shared.ErrAccountAlreadyActive
 	}
 
-	activatedUser, err := u.authRepo.ActivateUser(ctx, userID)
+	activatedUser, err := u.authRepo.ActivateUserWithOutbox(ctx, userID, u.authEventsTopic, u.producerName)
 	if err != nil {
 		return nil, err
 	}
 
 	_ = u.activationRepo.DeleteActivationToken(ctx, cleanToken, userID)
+
+	if u.outboxNotifier != nil {
+		u.outboxNotifier.Notify()
+	}
 
 	return activatedUser, nil
 }
