@@ -56,6 +56,19 @@ func main() {
 		log.Fatalf("[CONFIG] Gagal memuat konfigurasi Token JWT: %v", err)
 	}
 
+	// kafka message broker
+	kafkaCfg, err := config.LoadKafkaConfig()
+	if err != nil {
+		log.Fatalf("[CONFIG] Gagal memuat konfigurasi Kafka: %v", err)
+	}
+
+	kafkaClient, err := database.ConnectKafka(kafkaCfg)
+	if err != nil {
+		log.Printf("[SERVICE-AUTH] Gagal terhubung ke Kafka: %v", err)
+	} else {
+		defer kafkaClient.Close()
+	}
+
 	// dependency injection (clean architecture)
 	authRepo := repository.NewPostgresAuthRepository(db)
 	activationRepo := repository.NewRedisActivationRepository(rdb)
