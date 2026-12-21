@@ -18,9 +18,7 @@ type TokenConfig struct {
 }
 
 func LoadTokenConfig() (*TokenConfig, error) {
-	if err := godotenv.Load(); err != nil {
-		_ = godotenv.Load()
-	}
+	_ = godotenv.Load()
 
 	accessSecret := strings.TrimSpace(getEnv("JWT_ACCESS_SECRET", ""))
 	if accessSecret == "" {
