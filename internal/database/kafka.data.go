@@ -18,44 +18,12 @@ import (
 
 const DLTSuffix = ".dlt"
 
-type EventEnvelope struct {
-	EventID       string          `json:"event_id"`
-	EventType     string          `json:"event_type"`
-	SchemaVersion int             `json:"schema_version"`
-	Producer      string          `json:"producer"`
-	OccurredAt    time.Time       `json:"occurred_at"`
-	Data          json.RawMessage `json:"data"`
-}
-
-func BuildEventEnvelope(eventID, eventType, producer string, schemaVersion int, data any) ([]byte, error) {
-	rawData, err := json.Marshal(data)
-	if err != nil {
-		return nil, fmt.Errorf("gagal serialisasi data event: %w", err)
-	}
-
-	env := EventEnvelope{
-		EventID:       eventID,
-		EventType:     eventType,
-		SchemaVersion: schemaVersion,
-		Producer:      producer,
-		OccurredAt:    time.Now().UTC(),
-		Data:          rawData,
-	}
-
-	payload, err := json.Marshal(env)
-	if err != nil {
-		return nil, fmt.Errorf("gagal serialisasi envelope event: %w", err)
-	}
-	return payload, nil
-}
-
 type ConsumerOptions struct {
 	Topic          string
 	GroupID        string
 	MaxRetries     int
 	InitialBackoff time.Duration
 	ProcessTimeout time.Duration
-	Workers        int
 }
 
 type MessageHandler func(ctx context.Context, msg kafka.Message) error
@@ -98,19 +66,27 @@ func ConnectKafka(cfg *config.KafkaConfig) (*KafkaClient, error) {
 		return nil, fmt.Errorf("autentikasi SASL atau pembacaan metadata Kafka gagal (%s): %w", cfg.Brokers[0], err)
 	}
 
-	if cfg.AuthEventsTopic != "" {
-		_ = conn.CreateTopics(
+	var topicsToEnsure []kafka.TopicConfig
+	for _, topicName := range []string{cfg.AuthEventsTopic, cfg.UserEventsTopic} {
+		topicName = strings.TrimSpace(topicName)
+		if topicName == "" {
+			continue
+		}
+		topicsToEnsure = append(topicsToEnsure,
 			kafka.TopicConfig{
-				Topic:             cfg.AuthEventsTopic,
+				Topic:             topicName,
 				NumPartitions:     3,
 				ReplicationFactor: 1,
 			},
 			kafka.TopicConfig{
-				Topic:             cfg.AuthEventsTopic + DLTSuffix,
+				Topic:             topicName + DLTSuffix,
 				NumPartitions:     3,
 				ReplicationFactor: 1,
 			},
 		)
+	}
+	if len(topicsToEnsure) > 0 {
+		_ = conn.CreateTopics(topicsToEnsure...)
 	}
 
 	transport := &kafka.Transport{
@@ -210,8 +186,6 @@ func (k *KafkaClient) PublishToDLT(
 	})
 }
 
-// ConsumeWithDLT menerapkan Manual Commit (anti Poison ACK), Per-Message Timeout (anti Rebalance Storm),
-// Bounded Queue (anti Backpressure), Exponential Backoff Retry, dan Dead Letter Topic (anti Head-of-Line Blocking).
 func (k *KafkaClient) ConsumeWithDLT(ctx context.Context, opts ConsumerOptions, handler MessageHandler) error {
 	if k == nil || k.Dialer == nil {
 		return fmt.Errorf("koneksi Kafka belum diinisialisasi")
@@ -240,10 +214,13 @@ func (k *KafkaClient) ConsumeWithDLT(ctx context.Context, opts ConsumerOptions, 
 	})
 	defer reader.Close()
 
+	log.Printf("[KAFKA-CONSUMER] Mendengarkan topik=%s (group=%s)", opts.Topic, opts.GroupID)
+
 	for {
 		msg, err := reader.FetchMessage(ctx)
 		if err != nil {
 			if errors.Is(err, context.Canceled) || ctx.Err() != nil {
+				log.Printf("[KAFKA-CONSUMER] Consumer topik=%s berhenti dengan bersih", opts.Topic)
 				return nil
 			}
 			log.Printf("[KAFKA-CONSUMER] Gagal menarik pesan dari %s: %v", opts.Topic, err)
@@ -267,8 +244,8 @@ func (k *KafkaClient) ConsumeWithDLT(ctx context.Context, opts ConsumerOptions, 
 				break
 			}
 
-			log.Printf("[KAFKA-CONSUMER] Percobaan %d/%d gagal pada topic=%s offset=%d: %v",
-				attempt, opts.MaxRetries, msg.Topic, msg.Offset, lastErr)
+			log.Printf("[KAFKA-CONSUMER] Percobaan %d/%d gagal pada topic=%s partition=%d offset=%d: %v",
+				attempt, opts.MaxRetries, msg.Topic, msg.Partition, msg.Offset, lastErr)
 
 			if attempt < opts.MaxRetries {
 				select {
@@ -289,7 +266,8 @@ func (k *KafkaClient) ConsumeWithDLT(ctx context.Context, opts ConsumerOptions, 
 				log.Printf("[KAFKA-DLT] Gagal mengirim pesan ke DLT %s%s: %v", msg.Topic, DLTSuffix, dltErr)
 				continue
 			}
-			log.Printf("[KAFKA-DLT] Pesan dialihkan ke %s%s (key=%s)", msg.Topic, DLTSuffix, string(msg.Key))
+			log.Printf("[KAFKA-DLT] Pesan dialihkan ke %s%s (key=%s, alasan=%v)",
+				msg.Topic, DLTSuffix, string(msg.Key), lastErr)
 		}
 
 		if err := reader.CommitMessages(ctx, msg); err != nil && ctx.Err() == nil {

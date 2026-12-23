@@ -19,8 +19,10 @@ const (
 )
 
 const (
-	EventUserRegistered = "USER_REGISTERED"
-	EventUserActivated  = "USER_ACTIVATED"
+	EventUserRegistered        = "USER_REGISTERED"
+	EventUserActivated         = "USER_ACTIVATED"
+	EventUserRoleUpdated       = "USER_ROLE_UPDATED"
+	UserActivatedSchemaVersion = 1
 )
 
 type Auth struct {
@@ -34,4 +36,25 @@ type Auth struct {
 	IsActive  bool
 	CreatedAt time.Time
 	UpdatedAt time.Time
+}
+
+// UserActivatedEventData adalah payload bersih (tanpa password) yang dikirim ke service lain saat user sah aktif.
+type UserActivatedEventData struct {
+	ID        string    `json:"id"`
+	Username  string    `json:"username"`
+	Email     string    `json:"email"`
+	Role      string    `json:"role"`
+	Provider  string    `json:"provider"`
+	IsActive  bool      `json:"is_active"`
+	CreatedAt time.Time `json:"created_at"`
+	UpdatedAt time.Time `json:"updated_at"`
+}
+
+// UserRoleUpdatedEventData adalah payload sinkronisasi perubahan role user dari user-service ke auth-service.
+type UserRoleUpdatedEventData struct {
+	ID        string    `json:"id"`
+	Username  string    `json:"username"`
+	Email     string    `json:"email"`
+	Role      string    `json:"role"`
+	UpdatedAt time.Time `json:"updated_at"`
 }

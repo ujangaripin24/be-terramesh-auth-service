@@ -18,6 +18,7 @@ import (
 	"be-terramesh-auth-service/internal/domain/usecase"
 	"be-terramesh-auth-service/internal/shared"
 	interceptor "be-terramesh-auth-service/internal/shared/interceptor"
+	messagebroker "be-terramesh-auth-service/internal/shared/message-broker"
 
 	"github.com/gin-gonic/gin"
 )
@@ -64,7 +65,7 @@ func main() {
 		log.Fatalf("[CONFIG] Gagal memuat konfigurasi Token JWT: %v", err)
 	}
 
-	// kafka message broker
+	// kafka message broker (terisolasi di internal/shared/message-broker)
 	kafkaCfg, err := config.LoadKafkaConfig()
 	if err != nil {
 		log.Fatalf("[CONFIG] Gagal memuat konfigurasi Kafka: %v", err)
@@ -77,20 +78,13 @@ func main() {
 		defer kafkaClient.Close()
 	}
 
+	broker := messagebroker.NewBroker(db, kafkaClient, kafkaCfg.ClientID)
+
 	// dependency injection (clean architecture)
 	authRepo := repository.NewPostgresAuthRepository(db)
-	outboxRepo := repository.NewPostgresOutboxRepository(db)
 	activationRepo := repository.NewRedisActivationRepository(rdb)
 	sessionRepo := repository.NewRedisSessionRepository(rdb)
 	mailer := shared.NewGomailMailer(mailerCfg)
-
-	var workerWG sync.WaitGroup
-	outboxWorker := usecase.NewOutboxWorker(outboxRepo, kafkaClient, kafkaCfg.ClientID)
-	workerWG.Add(1)
-	go func() {
-		defer workerWG.Done()
-		outboxWorker.Start(appCtx)
-	}()
 
 	authMiddleware := interceptor.VerifyTokenMiddleware(tokenCfg.AccessSecret, sessionRepo)
 	authUsecase := usecase.NewAuthUsecase(
@@ -101,9 +95,25 @@ func main() {
 		mailerCfg,
 		tokenCfg,
 		kafkaCfg,
-		outboxWorker,
+		broker,
 	)
 	authHandler := delivery.NewAuthHandler(authUsecase, authMiddleware, tokenCfg)
+
+	// jalankan worker message-broker secara asynchronous di background
+	var workerWG sync.WaitGroup
+	workerWG.Add(1)
+	go func() {
+		defer workerWG.Done()
+		broker.StartOutboxWorker(appCtx)
+	}()
+
+	userEventsConsumer := broker.NewConsumer(kafkaCfg.UserEventsTopic, kafkaCfg.ConsumerGroup)
+	authUsecase.RegisterEventHandlers(userEventsConsumer)
+	workerWG.Add(1)
+	go func() {
+		defer workerWG.Done()
+		userEventsConsumer.Start(appCtx)
+	}()
 
 	r := gin.Default()
 

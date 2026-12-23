@@ -6,10 +6,11 @@ import (
 	"errors"
 	"log"
 	"strings"
+	"time"
 
-	"be-terramesh-auth-service/internal/database"
 	"be-terramesh-auth-service/internal/domain/entity"
 	"be-terramesh-auth-service/internal/shared"
+	messagebroker "be-terramesh-auth-service/internal/shared/message-broker"
 
 	"github.com/jackc/pgx/v5/pgconn"
 )
@@ -21,7 +22,7 @@ type AuthRepository interface {
 	FindByEmail(ctx context.Context, email string) (*entity.Auth, error)
 	FindByID(ctx context.Context, id string) (*entity.Auth, error)
 	ActivateUser(ctx context.Context, id string) (*entity.Auth, error)
-	ActivateUserWithOutbox(ctx context.Context, id, topic, producerName string) (*entity.Auth, error)
+	SyncRoleFromEvent(ctx context.Context, id, eventType string, role entity.UserRole, updatedAt time.Time) error
 	DeleteByID(ctx context.Context, id string) error
 }
 
@@ -38,9 +39,10 @@ func (r *postgresAuthRepository) ExistsByUsername(ctx context.Context, username 
 		return false, shared.ErrDatabaseUnavailable
 	}
 
+	exec := messagebroker.ExtractDBTX(ctx, r.db)
 	const query = `SELECT EXISTS(SELECT 1 FROM tbl_auth WHERE LOWER(username) = LOWER($1))`
 	var exists bool
-	if err := r.db.QueryRowContext(ctx, query, username).Scan(&exists); err != nil {
+	if err := exec.QueryRowContext(ctx, query, username).Scan(&exists); err != nil {
 		return false, shared.NewInternalError("Gagal memeriksa ketersediaan username", err)
 	}
 	return exists, nil
@@ -51,9 +53,10 @@ func (r *postgresAuthRepository) ExistsByEmail(ctx context.Context, email string
 		return false, shared.ErrDatabaseUnavailable
 	}
 
+	exec := messagebroker.ExtractDBTX(ctx, r.db)
 	const query = `SELECT EXISTS(SELECT 1 FROM tbl_auth WHERE LOWER(email) = LOWER($1))`
 	var exists bool
-	if err := r.db.QueryRowContext(ctx, query, email).Scan(&exists); err != nil {
+	if err := exec.QueryRowContext(ctx, query, email).Scan(&exists); err != nil {
 		return false, shared.NewInternalError("Gagal memeriksa ketersediaan email", err)
 	}
 	return exists, nil
@@ -64,6 +67,7 @@ func (r *postgresAuthRepository) FindByEmail(ctx context.Context, email string) 
 		return nil, shared.ErrDatabaseUnavailable
 	}
 
+	exec := messagebroker.ExtractDBTX(ctx, r.db)
 	const query = `
 		SELECT id, event_type, username, email, password, role, provider, is_active, created_at, updated_at
 		FROM tbl_auth
@@ -72,7 +76,7 @@ func (r *postgresAuthRepository) FindByEmail(ctx context.Context, email string) 
 	`
 
 	user := &entity.Auth{}
-	err := r.db.QueryRowContext(ctx, query, email).Scan(
+	err := exec.QueryRowContext(ctx, query, email).Scan(
 		&user.ID,
 		&user.EventType,
 		&user.Username,
@@ -99,6 +103,7 @@ func (r *postgresAuthRepository) FindByID(ctx context.Context, id string) (*enti
 		return nil, shared.ErrDatabaseUnavailable
 	}
 
+	exec := messagebroker.ExtractDBTX(ctx, r.db)
 	const query = `
 		SELECT id, event_type, username, email, password, role, provider, is_active, created_at, updated_at
 		FROM tbl_auth
@@ -107,7 +112,7 @@ func (r *postgresAuthRepository) FindByID(ctx context.Context, id string) (*enti
 	`
 
 	user := &entity.Auth{}
-	err := r.db.QueryRowContext(ctx, query, id).Scan(
+	err := exec.QueryRowContext(ctx, query, id).Scan(
 		&user.ID,
 		&user.EventType,
 		&user.Username,
@@ -134,6 +139,7 @@ func (r *postgresAuthRepository) Create(ctx context.Context, auth *entity.Auth) 
 		return nil, shared.ErrDatabaseUnavailable
 	}
 
+	exec := messagebroker.ExtractDBTX(ctx, r.db)
 	const query = `
 		INSERT INTO tbl_auth (
 			event_type,
@@ -149,7 +155,7 @@ func (r *postgresAuthRepository) Create(ctx context.Context, auth *entity.Auth) 
 	`
 
 	created := &entity.Auth{}
-	err := r.db.QueryRowContext(
+	err := exec.QueryRowContext(
 		ctx,
 		query,
 		auth.EventType,
@@ -196,6 +202,7 @@ func (r *postgresAuthRepository) ActivateUser(ctx context.Context, id string) (*
 		return nil, shared.ErrDatabaseUnavailable
 	}
 
+	exec := messagebroker.ExtractDBTX(ctx, r.db)
 	const query = `
 		UPDATE tbl_auth
 		SET is_active = TRUE,
@@ -205,10 +212,8 @@ func (r *postgresAuthRepository) ActivateUser(ctx context.Context, id string) (*
 		RETURNING id, event_type, username, email, role, provider, is_active, created_at, updated_at
 	`
 
-	log.Printf("[auth.repository.go] Query: %s", query)
-
 	updated := &entity.Auth{}
-	err := r.db.QueryRowContext(ctx, query, id, entity.EventUserActivated).Scan(
+	err := exec.QueryRowContext(ctx, query, id, entity.EventUserActivated).Scan(
 		&updated.ID,
 		&updated.EventType,
 		&updated.Username,
@@ -219,9 +224,6 @@ func (r *postgresAuthRepository) ActivateUser(ctx context.Context, id string) (*
 		&updated.CreatedAt,
 		&updated.UpdatedAt,
 	)
-
-	log.Printf("[auth.repository.go] update: %v", updated.IsActive)
-
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, shared.ErrUserNotFound
@@ -232,107 +234,30 @@ func (r *postgresAuthRepository) ActivateUser(ctx context.Context, id string) (*
 	return updated, nil
 }
 
-// ActivateUserWithOutbox menjalankan UPDATE tbl_auth (is_active = TRUE) dan INSERT tbl_outbox
-// dalam 1 transaksi SQL atomik (Transactional Outbox Pattern — bebas Dual-Write Problem).
-func (r *postgresAuthRepository) ActivateUserWithOutbox(
+func (r *postgresAuthRepository) SyncRoleFromEvent(
 	ctx context.Context,
-	id, topic, producerName string,
-) (*entity.Auth, error) {
+	id, eventType string,
+	role entity.UserRole,
+	updatedAt time.Time,
+) error {
 	if r.db == nil {
-		return nil, shared.ErrDatabaseUnavailable
+		return shared.ErrDatabaseUnavailable
 	}
 
-	tx, err := r.db.BeginTx(ctx, nil)
-	if err != nil {
-		return nil, shared.NewInternalError("Gagal memulai transaksi aktivasi pengguna", err)
-	}
-	defer func() {
-		_ = tx.Rollback()
-	}()
-
-	const updateAuthQuery = `
+	exec := messagebroker.ExtractDBTX(ctx, r.db)
+	const query = `
 		UPDATE tbl_auth
-		SET is_active = TRUE,
-		    event_type = $2,
-		    updated_at = NOW()
+		SET event_type = $2,
+		    role       = $3,
+		    updated_at = $4
 		WHERE id = $1
-		RETURNING id, event_type, username, email, role, provider, is_active, created_at, updated_at
+		  AND updated_at <= $4
 	`
-
-	updated := &entity.Auth{}
-	err = tx.QueryRowContext(ctx, updateAuthQuery, id, entity.EventUserActivated).Scan(
-		&updated.ID,
-		&updated.EventType,
-		&updated.Username,
-		&updated.Email,
-		&updated.Role,
-		&updated.Provider,
-		&updated.IsActive,
-		&updated.CreatedAt,
-		&updated.UpdatedAt,
-	)
+	_, err := exec.ExecContext(ctx, query, id, eventType, role, updatedAt.UTC())
 	if err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return nil, shared.ErrUserNotFound
-		}
-		return nil, shared.NewInternalError("Gagal mengaktifkan akun pengguna", err)
+		return shared.NewInternalError("Gagal menyinkronkan perubahan role user ke tbl_auth", err)
 	}
-
-	var outboxID string
-	if err := tx.QueryRowContext(ctx, `SELECT gen_random_uuid()`).Scan(&outboxID); err != nil {
-		return nil, shared.NewInternalError("Gagal membuat ID event outbox", err)
-	}
-
-	eventData := entity.UserActivatedEventData{
-		ID:        updated.ID,
-		Username:  updated.Username,
-		Email:     updated.Email,
-		Role:      string(updated.Role),
-		Provider:  string(updated.Provider),
-		IsActive:  updated.IsActive,
-		CreatedAt: updated.CreatedAt.UTC(),
-		UpdatedAt: updated.UpdatedAt.UTC(),
-	}
-
-	payload, err := database.BuildEventEnvelope(
-		outboxID,
-		entity.EventUserActivated,
-		producerName,
-		entity.UserActivatedSchemaVersion,
-		eventData,
-	)
-	if err != nil {
-		return nil, shared.NewInternalError("Gagal menyiapkan payload event aktivasi", err)
-	}
-
-	const insertOutboxQuery = `
-		INSERT INTO tbl_outbox (
-			id,
-			aggregate_id,
-			topic,
-			event_type,
-			payload,
-			status
-		)
-		VALUES ($1, $2, $3, $4, $5, 'PENDING')
-	`
-	if _, err := tx.ExecContext(
-		ctx,
-		insertOutboxQuery,
-		outboxID,
-		updated.ID,
-		topic,
-		entity.EventUserActivated,
-		payload,
-	); err != nil {
-		return nil, shared.NewInternalError("Gagal mencatat event aktivasi ke tbl_outbox", err)
-	}
-
-	if err := tx.Commit(); err != nil {
-		return nil, shared.NewInternalError("Gagal menyelesaikan transaksi aktivasi pengguna", err)
-	}
-
-	return updated, nil
+	return nil
 }
 
 func (r *postgresAuthRepository) DeleteByID(ctx context.Context, id string) error {
@@ -340,6 +265,7 @@ func (r *postgresAuthRepository) DeleteByID(ctx context.Context, id string) erro
 		return shared.ErrDatabaseUnavailable
 	}
 
-	_, err := r.db.ExecContext(ctx, `DELETE FROM tbl_auth WHERE id = $1`, id)
+	exec := messagebroker.ExtractDBTX(ctx, r.db)
+	_, err := exec.ExecContext(ctx, `DELETE FROM tbl_auth WHERE id = $1`, id)
 	return err
 }

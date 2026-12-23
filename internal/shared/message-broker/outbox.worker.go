@@ -1,14 +1,13 @@
-package usecase
+package messagebroker
 
 import (
 	"context"
+	"encoding/json"
 	"log"
 	"strconv"
 	"time"
 
 	"be-terramesh-auth-service/internal/database"
-	"be-terramesh-auth-service/internal/domain/entity"
-	"be-terramesh-auth-service/internal/domain/repository"
 )
 
 const (
@@ -17,12 +16,8 @@ const (
 	defaultOutboxMaxRetries   = 10
 )
 
-type OutboxNotifier interface {
-	Notify()
-}
-
 type OutboxWorker struct {
-	outboxRepo   repository.OutboxRepository
+	store        *outboxStore
 	kafkaClient  *database.KafkaClient
 	producerName string
 	pollInterval time.Duration
@@ -31,16 +26,16 @@ type OutboxWorker struct {
 	notifyCh     chan struct{}
 }
 
-func NewOutboxWorker(
-	outboxRepo repository.OutboxRepository,
+func newOutboxWorker(
+	store *outboxStore,
 	kafkaClient *database.KafkaClient,
 	producerName string,
 ) *OutboxWorker {
 	if producerName == "" {
-		producerName = "terramesh-auth-service"
+		producerName = "terramesh-service"
 	}
 	return &OutboxWorker{
-		outboxRepo:   outboxRepo,
+		store:        store,
 		kafkaClient:  kafkaClient,
 		producerName: producerName,
 		pollInterval: defaultOutboxPollInterval,
@@ -50,7 +45,7 @@ func NewOutboxWorker(
 	}
 }
 
-// Notify memicu pengiriman outbox secara instan tanpa harus menunggu jadwal ticker berikutnya
+// Notify membangunkan worker secara non-blocking (async) agar segera mengirim antrean tbl_outbox ke Kafka.
 func (w *OutboxWorker) Notify() {
 	if w == nil {
 		return
@@ -62,15 +57,14 @@ func (w *OutboxWorker) Notify() {
 }
 
 func (w *OutboxWorker) Start(ctx context.Context) {
-	if w == nil || w.outboxRepo == nil {
+	if w == nil || w.store == nil || w.store.db == nil {
 		return
 	}
 
-	log.Println("[OUTBOX-WORKER] Background relay tbl_outbox -> Kafka aktif")
+	log.Printf("[OUTBOX-WORKER] Background relay tbl_outbox -> Kafka aktif (producer=%s)", w.producerName)
 	ticker := time.NewTicker(w.pollInterval)
 	defer ticker.Stop()
 
-	// Proses antrean yang mungkin tertunda saat baru nyala
 	w.processBatch(ctx)
 
 	for {
@@ -92,7 +86,7 @@ func (w *OutboxWorker) processBatch(ctx context.Context) {
 	}
 
 	claimCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	events, err := w.outboxRepo.ClaimPendingBatch(claimCtx, w.batchSize)
+	events, err := w.store.ClaimPendingBatch(claimCtx, w.batchSize)
 	cancel()
 	if err != nil {
 		if ctx.Err() == nil {
@@ -109,29 +103,36 @@ func (w *OutboxWorker) processBatch(ctx context.Context) {
 	}
 }
 
-func (w *OutboxWorker) dispatchSingleEvent(ctx context.Context, evt entity.OutboxEvent) {
+func (w *OutboxWorker) dispatchSingleEvent(ctx context.Context, evt OutboxRecord) {
 	pubCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
+
+	schemaVersion := DefaultSchemaVersion
+	var meta struct {
+		SchemaVersion int `json:"schema_version"`
+	}
+	if err := json.Unmarshal(evt.Payload, &meta); err == nil && meta.SchemaVersion > 0 {
+		schemaVersion = meta.SchemaVersion
+	}
 
 	headers := map[string]string{
 		"x-event-id":       evt.ID,
 		"x-event-type":     evt.EventType,
-		"x-schema-version": strconv.Itoa(entity.UserActivatedSchemaVersion),
+		"x-schema-version": strconv.Itoa(schemaVersion),
 		"x-producer":       w.producerName,
 	}
 
-	// Gunakan AggregateID (UUID User) sebagai Kafka Message Key agar urutan per-user terjaga & partisi merata
 	err := w.kafkaClient.PublishRaw(pubCtx, evt.Topic, evt.AggregateID, evt.Payload, headers)
 	if err != nil {
 		nextAttempt := evt.RetryCount + 1
 		delay := computeExponentialBackoff(nextAttempt)
 
 		dbCtx, dbCancel := context.WithTimeout(context.Background(), 5*time.Second)
-		_ = w.outboxRepo.MarkRetryOrFailed(dbCtx, evt.ID, nextAttempt, w.maxRetries, delay, err.Error())
+		_ = w.store.MarkRetryOrFailed(dbCtx, evt.ID, nextAttempt, w.maxRetries, delay, err.Error())
 		dbCancel()
 
 		if nextAttempt >= w.maxRetries {
-			log.Printf("[OUTBOX-WORKER] Event GAGAL PERMANEN setelah %d percobaan (id=%s user=%s): %v",
+			log.Printf("[OUTBOX-WORKER] Event GAGAL PERMANEN setelah %d percobaan (id=%s aggregate=%s): %v",
 				nextAttempt, evt.ID, evt.AggregateID, err)
 		} else {
 			log.Printf("[OUTBOX-WORKER] Gagal kirim ke Kafka (percobaan %d/%d, retry dalam %s, id=%s): %v",
@@ -141,10 +142,10 @@ func (w *OutboxWorker) dispatchSingleEvent(ctx context.Context, evt entity.Outbo
 	}
 
 	dbCtx, dbCancel := context.WithTimeout(context.Background(), 5*time.Second)
-	if markErr := w.outboxRepo.MarkSent(dbCtx, evt.ID); markErr != nil {
+	if markErr := w.store.MarkSent(dbCtx, evt.ID); markErr != nil {
 		log.Printf("[OUTBOX-WORKER] Terkirim ke Kafka tetapi gagal update status SENT (id=%s): %v", evt.ID, markErr)
 	} else {
-		log.Printf("[OUTBOX-WORKER] Event %s berhasil dikirim ke topik %s (user=%s, outbox_id=%s)",
+		log.Printf("[OUTBOX-WORKER] Event %s berhasil dikirim ke topik %s (aggregate=%s, outbox_id=%s)",
 			evt.EventType, evt.Topic, evt.AggregateID, evt.ID)
 	}
 	dbCancel()

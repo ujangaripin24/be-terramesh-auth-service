@@ -13,6 +13,7 @@ import (
 	"be-terramesh-auth-service/internal/domain/repository"
 	"be-terramesh-auth-service/internal/shared"
 	interceptor "be-terramesh-auth-service/internal/shared/interceptor"
+	messagebroker "be-terramesh-auth-service/internal/shared/message-broker"
 
 	"golang.org/x/crypto/bcrypt"
 )
@@ -66,6 +67,7 @@ type AuthUsecase interface {
 	GetProfile(ctx context.Context, userUUID string) (*entity.Auth, error)
 	RefreshToken(ctx context.Context, rawRefreshToken, clientType string) (*RefreshTokenOutput, error)
 	Logout(ctx context.Context, input LogoutInput) error
+	RegisterEventHandlers(consumer *messagebroker.EventConsumer)
 }
 
 type authUsecase struct {
@@ -74,9 +76,8 @@ type authUsecase struct {
 	sessionRepo     repository.SessionCacheRepository
 	mailer          shared.Mailer
 	tokenCfg        *config.TokenConfig
-	outboxNotifier  OutboxNotifier
+	broker          messagebroker.MessageBroker
 	authEventsTopic string
-	producerName    string
 	appBaseURL      string
 	activationTTL   time.Duration
 	resendCooldown  time.Duration
@@ -90,13 +91,12 @@ func NewAuthUsecase(
 	mailerCfg *config.MailerConfig,
 	tokenCfg *config.TokenConfig,
 	kafkaCfg *config.KafkaConfig,
-	outboxNotifier OutboxNotifier,
+	broker messagebroker.MessageBroker,
 ) AuthUsecase {
 	baseURL := "http://localhost:8420"
 	activationTTL := 5 * time.Minute
 	resendCooldown := 60 * time.Second
 	authEventsTopic := config.DefaultAuthEventsTopic
-	producerName := "terramesh-auth-service"
 
 	if mailerCfg != nil {
 		if mailerCfg.AppBaseURL != "" {
@@ -110,13 +110,8 @@ func NewAuthUsecase(
 		}
 	}
 
-	if kafkaCfg != nil {
-		if kafkaCfg.AuthEventsTopic != "" {
-			authEventsTopic = kafkaCfg.AuthEventsTopic
-		}
-		if kafkaCfg.ClientID != "" {
-			producerName = kafkaCfg.ClientID
-		}
+	if kafkaCfg != nil && kafkaCfg.AuthEventsTopic != "" {
+		authEventsTopic = kafkaCfg.AuthEventsTopic
 	}
 
 	return &authUsecase{
@@ -125,13 +120,43 @@ func NewAuthUsecase(
 		sessionRepo:     sessionRepo,
 		mailer:          mailer,
 		tokenCfg:        tokenCfg,
-		outboxNotifier:  outboxNotifier,
+		broker:          broker,
 		authEventsTopic: authEventsTopic,
-		producerName:    producerName,
 		appBaseURL:      baseURL,
 		activationTTL:   activationTTL,
 		resendCooldown:  resendCooldown,
 	}
+}
+
+func (u *authUsecase) RegisterEventHandlers(consumer *messagebroker.EventConsumer) {
+	if consumer == nil {
+		return
+	}
+
+	consumer.On(entity.EventUserRoleUpdated, func(ctx context.Context, evt messagebroker.EventEnvelope) error {
+		var data entity.UserRoleUpdatedEventData
+		if err := evt.DecodeData(&data); err != nil {
+			return err
+		}
+
+		cleanID := strings.TrimSpace(data.ID)
+		cleanRole := entity.UserRole(strings.ToUpper(strings.TrimSpace(data.Role)))
+		if cleanID == "" || cleanRole == "" {
+			return fmt.Errorf("payload USER_ROLE_UPDATED tidak lengkap (id=%q, role=%q)", cleanID, cleanRole)
+		}
+
+		updatedAt := data.UpdatedAt
+		if updatedAt.IsZero() {
+			updatedAt = time.Now().UTC()
+		}
+
+		if err := u.authRepo.SyncRoleFromEvent(ctx, cleanID, evt.EventType, cleanRole, updatedAt); err != nil {
+			return err
+		}
+
+		log.Printf("[AUTH-CONSUMER] Role user tersinkronisasi ke tbl_auth (id=%s, role=%s)", cleanID, cleanRole)
+		return nil
+	})
 }
 
 func (u *authUsecase) Register(ctx context.Context, input RegisterInput) (*entity.Auth, error) {
@@ -237,16 +262,40 @@ func (u *authUsecase) ActivateAccount(ctx context.Context, token string) (*entit
 		return nil, shared.ErrAccountAlreadyActive
 	}
 
-	activatedUser, err := u.authRepo.ActivateUserWithOutbox(ctx, userID, u.authEventsTopic, u.producerName)
+	var activatedUser *entity.Auth
+	if u.broker != nil {
+		err = u.broker.WithinTransaction(ctx, func(txCtx context.Context) error {
+			var txErr error
+			activatedUser, txErr = u.authRepo.ActivateUser(txCtx, userID)
+			if txErr != nil {
+				return txErr
+			}
+
+			return u.broker.Publish(txCtx, messagebroker.PublishInput{
+				Topic:         u.authEventsTopic,
+				AggregateID:   activatedUser.ID,
+				EventType:     entity.EventUserActivated,
+				SchemaVersion: entity.UserActivatedSchemaVersion,
+				Data: entity.UserActivatedEventData{
+					ID:        activatedUser.ID,
+					Username:  activatedUser.Username,
+					Email:     activatedUser.Email,
+					Role:      string(activatedUser.Role),
+					Provider:  string(activatedUser.Provider),
+					IsActive:  activatedUser.IsActive,
+					CreatedAt: activatedUser.CreatedAt.UTC(),
+					UpdatedAt: activatedUser.UpdatedAt.UTC(),
+				},
+			})
+		})
+	} else {
+		activatedUser, err = u.authRepo.ActivateUser(ctx, userID)
+	}
 	if err != nil {
 		return nil, err
 	}
 
 	_ = u.activationRepo.DeleteActivationToken(ctx, cleanToken, userID)
-
-	if u.outboxNotifier != nil {
-		u.outboxNotifier.Notify()
-	}
 
 	return activatedUser, nil
 }
