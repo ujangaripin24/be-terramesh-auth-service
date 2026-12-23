@@ -14,7 +14,6 @@ import (
 	"github.com/segmentio/kafka-go"
 )
 
-// EventHandlerFunc adalah callback handler untuk memproses suatu event_type tanpa mengikat domain/usecase di dalam paket message-broker.
 type EventHandlerFunc func(ctx context.Context, event EventEnvelope) error
 
 type EventConsumer struct {
@@ -42,7 +41,6 @@ func newEventConsumer(kafkaClient *database.KafkaClient, topic, groupID string) 
 	}
 }
 
-// On mendaftarkan callback handler untuk event_type tertentu (misal: "USER_ACTIVATED").
 func (c *EventConsumer) On(eventType string, handler EventHandlerFunc) *EventConsumer {
 	if c == nil || handler == nil {
 		return c
@@ -99,7 +97,6 @@ func (c *EventConsumer) handleRawMessage(ctx context.Context, msg kafka.Message)
 	c.mu.RUnlock()
 
 	if !exists {
-		// Forward-compatible: abaikan event_type yang tidak didaftarkan pada service ini
 		log.Printf("[EVENT-CONSUMER] Mengabaikan event_type=%s pada topik=%s (event_id=%s)",
 			env.EventType, c.topic, env.EventID)
 		return nil

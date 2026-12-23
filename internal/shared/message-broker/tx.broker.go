@@ -7,7 +7,6 @@ import (
 	"sync"
 )
 
-// DBTX adalah kontrak eksekutor SQL yang kompatibel baik untuk *sql.DB maupun *sql.Tx.
 type DBTX interface {
 	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
 	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
@@ -42,8 +41,6 @@ func (s *txContextState) runAfterCommitHooks() {
 
 type txContextKey struct{}
 
-// ExtractDBTX mengambil transaksi *sql.Tx aktif dari context jika dipanggil di dalam WithinTransaction,
-// atau otomatis kembali menggunakan koneksi standar *sql.DB jika dipanggil biasa.
 func ExtractDBTX(ctx context.Context, fallback *sql.DB) DBTX {
 	if ctx != nil {
 		if state, ok := ctx.Value(txContextKey{}).(*txContextState); ok && state != nil && state.tx != nil {
@@ -71,7 +68,6 @@ func runWithinTransaction(ctx context.Context, db *sql.DB, fn func(txCtx context
 		return fmt.Errorf("koneksi database belum tersedia untuk memulai transaksi")
 	}
 
-	// Jika sudah berada di dalam transaksi, gunakan transaksi yang sedang berjalan (nested-safe)
 	if state, ok := ctx.Value(txContextKey{}).(*txContextState); ok && state != nil && state.tx != nil {
 		return fn(ctx)
 	}
@@ -95,7 +91,6 @@ func runWithinTransaction(ctx context.Context, db *sql.DB, fn func(txCtx context
 		return fmt.Errorf("gagal melakukan commit transaksi database: %w", err)
 	}
 
-	// Jalankan pemicu async (misal membangunkan OutboxWorker) tepat setelah Commit berhasil
 	state.runAfterCommitHooks()
 	return nil
 }

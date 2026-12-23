@@ -17,7 +17,6 @@ const (
 	OutboxStatusFailed     OutboxStatus = "FAILED"
 )
 
-// PublishInput adalah parameter tunggal untuk mengirim event dari Usecase mana pun.
 type PublishInput struct {
 	Topic         string
 	AggregateID   string
@@ -26,7 +25,6 @@ type PublishInput struct {
 	Data          any
 }
 
-// EventEnvelope adalah format pembungkus pesan standar antar microservice TerraMesh.
 type EventEnvelope struct {
 	EventID       string          `json:"event_id"`
 	EventType     string          `json:"event_type"`
@@ -37,7 +35,6 @@ type EventEnvelope struct {
 	Data          json.RawMessage `json:"data"`
 }
 
-// DecodeData menerjemahkan payload JSON event ke struct target milik masing-masing service.
 func (e EventEnvelope) DecodeData(target any) error {
 	if len(e.Data) == 0 {
 		return fmt.Errorf("payload data event kosong (event_type=%s)", e.EventType)
@@ -48,7 +45,6 @@ func (e EventEnvelope) DecodeData(target any) error {
 	return nil
 }
 
-// OutboxRecord merepresentasikan satu baris antrean pada tbl_outbox.
 type OutboxRecord struct {
 	ID          string
 	AggregateID string

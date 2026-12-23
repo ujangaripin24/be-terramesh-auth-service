@@ -45,7 +45,6 @@ func newOutboxWorker(
 	}
 }
 
-// Notify membangunkan worker secara non-blocking (async) agar segera mengirim antrean tbl_outbox ke Kafka.
 func (w *OutboxWorker) Notify() {
 	if w == nil {
 		return
