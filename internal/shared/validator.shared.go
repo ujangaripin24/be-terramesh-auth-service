@@ -5,20 +5,37 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"reflect"
 	"regexp"
 	"strings"
 	"unicode"
 
+	"github.com/gin-gonic/gin/binding"
 	"github.com/go-playground/validator/v10"
 )
 
-var usernameRegex = regexp.MustCompile(`^[a-zA-Z0-9._-]+$`)
+var (
+	uuidRegex     = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
+	usernameRegex = regexp.MustCompile(`^[a-zA-Z0-9._-]+$`)
+)
 
-var jsonFieldLabels = map[string]string{
-	"Username":        "username",
-	"Email":           "email",
-	"Password":        "password",
-	"ConfirmPassword": "confirmPassword",
+func init() {
+	if v, ok := binding.Validator.Engine().(*validator.Validate); ok {
+		v.RegisterTagNameFunc(func(fld reflect.StructField) string {
+			name := strings.SplitN(fld.Tag.Get("json"), ",", 2)[0]
+			if name == "-" {
+				return ""
+			}
+			if name == "" {
+				return strings.ToLower(fld.Name)
+			}
+			return name
+		})
+	}
+}
+
+func IsValidUUID(value string) bool {
+	return uuidRegex.MatchString(strings.TrimSpace(value))
 }
 
 func ParseBindError(err error) *AppError {
@@ -60,7 +77,7 @@ func ParseBindError(err error) *AppError {
 	if errors.As(err, &validationErrs) {
 		details := make([]ValidationFieldError, 0, len(validationErrs))
 		for _, fe := range validationErrs {
-			field := mapFieldName(fe.Field())
+			field := fe.Field()
 			details = append(details, ValidationFieldError{
 				Field:   field,
 				Message: formatValidationMessage(field, fe),
@@ -122,25 +139,30 @@ func ValidatePasswordStrength(password string) *ValidationFieldError {
 	return nil
 }
 
-func mapFieldName(structField string) string {
-	if label, ok := jsonFieldLabels[structField]; ok {
-		return label
-	}
-	return strings.ToLower(structField)
-}
-
 func formatValidationMessage(field string, fe validator.FieldError) string {
 	switch fe.Tag() {
 	case "required":
 		return fmt.Sprintf("%s wajib diisi", field)
 	case "email":
 		return "format email tidak valid"
+	case "uuid":
+		return fmt.Sprintf("%s harus berformat UUID yang valid", field)
+	case "url":
+		return fmt.Sprintf("%s harus berformat URL yang valid", field)
+	case "numeric":
+		return fmt.Sprintf("%s harus berupa angka", field)
+	case "latitude":
+		return fmt.Sprintf("%s harus berupa koordinat latitude yang valid (-90 s/d 90)", field)
+	case "longitude":
+		return fmt.Sprintf("%s harus berupa koordinat longitude yang valid (-180 s/d 180)", field)
+	case "oneof":
+		return fmt.Sprintf("%s harus salah satu dari: %s", field, fe.Param())
 	case "min":
 		return fmt.Sprintf("%s minimal %s karakter", field, fe.Param())
 	case "max":
 		return fmt.Sprintf("%s maksimal %s karakter", field, fe.Param())
 	case "eqfield":
-		if field == "confirmPassword" {
+		if field == "confirm_password" || field == "confirmPassword" {
 			return "konfirmasi password tidak cocok dengan password"
 		}
 		return fmt.Sprintf("%s harus sama dengan %s", field, strings.ToLower(fe.Param()))

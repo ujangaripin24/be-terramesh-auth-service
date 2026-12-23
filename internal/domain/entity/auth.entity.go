@@ -3,6 +3,7 @@ package entity
 import "time"
 
 type UserRole string
+type AuthProvider string
 
 const (
 	RoleSuperAdmin UserRole = "SUPERADMIN"
@@ -10,8 +11,6 @@ const (
 	RoleUser       UserRole = "USER"
 	RoleGuest      UserRole = "GUEST"
 )
-
-type AuthProvider string
 
 const (
 	ProviderManual   AuthProvider = "MANUAL"
