@@ -2,10 +2,12 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
 	"os/signal"
+	"sync"
 	"syscall"
 	"time"
 
@@ -82,8 +84,13 @@ func main() {
 	sessionRepo := repository.NewRedisSessionRepository(rdb)
 	mailer := shared.NewGomailMailer(mailerCfg)
 
+	var workerWG sync.WaitGroup
 	outboxWorker := usecase.NewOutboxWorker(outboxRepo, kafkaClient, kafkaCfg.ClientID)
-	go outboxWorker.Start(appCtx)
+	workerWG.Add(1)
+	go func() {
+		defer workerWG.Done()
+		outboxWorker.Start(appCtx)
+	}()
 
 	authMiddleware := interceptor.VerifyTokenMiddleware(tokenCfg.AccessSecret, sessionRepo)
 	authUsecase := usecase.NewAuthUsecase(
@@ -110,8 +117,44 @@ func main() {
 
 	authHandler.RegisterRoutes(r)
 
-	fmt.Println("[SERVICE-AUTH] Server running on port:", cfg.AppPort)
-	if err := r.Run(":" + cfg.AppPort); err != nil {
+	srv := &http.Server{
+		Addr:    ":" + cfg.AppPort,
+		Handler: r,
+	}
+
+	serverErr := make(chan error, 1)
+	go func() {
+		fmt.Println("[SERVICE-AUTH] Server running on port:", cfg.AppPort)
+		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			serverErr <- err
+		}
+	}()
+
+	select {
+	case err := <-serverErr:
 		log.Fatalf("[SERVICE-AUTH] Gagal menjalankan server: %v", err)
+	case <-appCtx.Done():
+		stop()
+		log.Println("[SERVICE-AUTH] Menerima sinyal berhenti, mematikan server dengan bersih...")
+
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+
+		if err := srv.Shutdown(shutdownCtx); err != nil {
+			log.Printf("[SERVICE-AUTH] Paksa menutup server HTTP: %v", err)
+		}
+
+		workerDone := make(chan struct{})
+		go func() {
+			workerWG.Wait()
+			close(workerDone)
+		}()
+
+		select {
+		case <-workerDone:
+		case <-shutdownCtx.Done():
+		}
+
+		log.Println("[SERVICE-AUTH] Server berhasil dimatikan")
 	}
 }
