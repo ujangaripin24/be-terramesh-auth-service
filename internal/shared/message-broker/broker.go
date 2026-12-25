@@ -1,11 +1,10 @@
 package messagebroker
 
 import (
+	"be-terramesh-auth-service/internal/database"
 	"context"
 	"database/sql"
 	"strings"
-
-	"be-terramesh-auth-service/internal/database"
 )
 
 type MessageBroker interface {
@@ -69,10 +68,11 @@ func (b *Broker) StartOutboxWorker(ctx context.Context) {
 	b.worker.Start(ctx)
 }
 
-func (b *Broker) NewConsumer(topic, groupID string) *EventConsumer {
+// NewConsumer membuat subscriber event baru (mendukung 1 topik maupun multi-topik sekaligus dalam 1 consumer group).
+func (b *Broker) NewConsumer(topic, groupID string, extraTopics ...string) *EventConsumer {
 	var kc *database.KafkaClient
 	if b != nil {
 		kc = b.kafkaClient
 	}
-	return newEventConsumer(kc, topic, groupID)
+	return newEventConsumer(kc, topic, groupID, extraTopics...)
 }

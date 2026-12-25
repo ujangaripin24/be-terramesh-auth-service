@@ -1,6 +1,7 @@
 package messagebroker
 
 import (
+	"be-terramesh-auth-service/internal/database"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -9,8 +10,6 @@ import (
 	"sync"
 	"time"
 
-	"be-terramesh-auth-service/internal/database"
-
 	"github.com/segmentio/kafka-go"
 )
 
@@ -18,7 +17,7 @@ type EventHandlerFunc func(ctx context.Context, event EventEnvelope) error
 
 type EventConsumer struct {
 	kafkaClient            *database.KafkaClient
-	topic                  string
+	topics                 []string
 	groupID                string
 	supportedSchemaVersion int
 	maxRetries             int
@@ -28,10 +27,23 @@ type EventConsumer struct {
 	handlers               map[string]EventHandlerFunc
 }
 
-func newEventConsumer(kafkaClient *database.KafkaClient, topic, groupID string) *EventConsumer {
+func newEventConsumer(kafkaClient *database.KafkaClient, primaryTopic, groupID string, extraTopics ...string) *EventConsumer {
+	seen := make(map[string]struct{})
+	var topics []string
+	for _, raw := range append([]string{primaryTopic}, extraTopics...) {
+		clean := strings.TrimSpace(raw)
+		if clean == "" {
+			continue
+		}
+		if _, ok := seen[clean]; !ok {
+			seen[clean] = struct{}{}
+			topics = append(topics, clean)
+		}
+	}
+
 	return &EventConsumer{
 		kafkaClient:            kafkaClient,
-		topic:                  strings.TrimSpace(topic),
+		topics:                 topics,
 		groupID:                strings.TrimSpace(groupID),
 		supportedSchemaVersion: DefaultSchemaVersion,
 		maxRetries:             3,
@@ -56,20 +68,22 @@ func (c *EventConsumer) On(eventType string, handler EventHandlerFunc) *EventCon
 }
 
 func (c *EventConsumer) Start(ctx context.Context) {
-	if c == nil || c.kafkaClient == nil || c.topic == "" || c.groupID == "" {
+	if c == nil || c.kafkaClient == nil || len(c.topics) == 0 || c.groupID == "" {
 		return
 	}
 
 	c.mu.RLock()
 	handlerCount := len(c.handlers)
 	c.mu.RUnlock()
+
+	topicLabel := strings.Join(c.topics, ",")
 	if handlerCount == 0 {
-		log.Printf("[EVENT-CONSUMER] Tidak ada event handler terdaftar pada topik=%s, consumer tidak dijalankan", c.topic)
+		log.Printf("[EVENT-CONSUMER] Tidak ada event handler terdaftar pada topik=[%s], consumer tidak dijalankan", topicLabel)
 		return
 	}
 
 	opts := database.ConsumerOptions{
-		Topic:          c.topic,
+		Topics:         c.topics,
 		GroupID:        c.groupID,
 		MaxRetries:     c.maxRetries,
 		InitialBackoff: c.initialBackoff,
@@ -77,7 +91,7 @@ func (c *EventConsumer) Start(ctx context.Context) {
 	}
 
 	if err := c.kafkaClient.ConsumeWithDLT(ctx, opts, c.handleRawMessage); err != nil {
-		log.Printf("[EVENT-CONSUMER] Consumer topik=%s berhenti karena error: %v", c.topic, err)
+		log.Printf("[EVENT-CONSUMER] Consumer topik=[%s] berhenti karena error: %v", topicLabel, err)
 	}
 }
 
@@ -98,7 +112,7 @@ func (c *EventConsumer) handleRawMessage(ctx context.Context, msg kafka.Message)
 
 	if !exists {
 		log.Printf("[EVENT-CONSUMER] Mengabaikan event_type=%s pada topik=%s (event_id=%s)",
-			env.EventType, c.topic, env.EventID)
+			env.EventType, msg.Topic, env.EventID)
 		return nil
 	}
 

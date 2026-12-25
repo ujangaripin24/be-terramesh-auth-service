@@ -20,6 +20,7 @@ const DLTSuffix = ".dlt"
 
 type ConsumerOptions struct {
 	Topic          string
+	Topics         []string
 	GroupID        string
 	MaxRetries     int
 	InitialBackoff time.Duration
@@ -200,10 +201,15 @@ func (k *KafkaClient) ConsumeWithDLT(ctx context.Context, opts ConsumerOptions, 
 		opts.ProcessTimeout = 10 * time.Second
 	}
 
-	reader := kafka.NewReader(kafka.ReaderConfig{
+	topics := collectUniqueTopics(opts.Topic, opts.Topics...)
+	if len(topics) == 0 {
+		return fmt.Errorf("topik consumer Kafka tidak boleh kosong")
+	}
+	topicLabel := strings.Join(topics, ",")
+
+	readerCfg := kafka.ReaderConfig{
 		Brokers:           k.Brokers,
 		GroupID:           opts.GroupID,
-		Topic:             opts.Topic,
 		Dialer:            k.Dialer,
 		MinBytes:          1,
 		MaxBytes:          10e6,
@@ -211,19 +217,26 @@ func (k *KafkaClient) ConsumeWithDLT(ctx context.Context, opts ConsumerOptions, 
 		HeartbeatInterval: 3 * time.Second,
 		SessionTimeout:    30 * time.Second,
 		CommitInterval:    0,
-	})
+	}
+	if len(topics) == 1 {
+		readerCfg.Topic = topics[0]
+	} else {
+		readerCfg.GroupTopics = topics
+	}
+
+	reader := kafka.NewReader(readerCfg)
 	defer reader.Close()
 
-	log.Printf("[KAFKA-CONSUMER] Mendengarkan topik=%s (group=%s)", opts.Topic, opts.GroupID)
+	log.Printf("[KAFKA-CONSUMER] Mendengarkan topik=[%s] (group=%s)", topicLabel, opts.GroupID)
 
 	for {
 		msg, err := reader.FetchMessage(ctx)
 		if err != nil {
 			if errors.Is(err, context.Canceled) || ctx.Err() != nil {
-				log.Printf("[KAFKA-CONSUMER] Consumer topik=%s berhenti dengan bersih", opts.Topic)
+				log.Printf("[KAFKA-CONSUMER] Consumer topik=[%s] berhenti dengan bersih", topicLabel)
 				return nil
 			}
-			log.Printf("[KAFKA-CONSUMER] Gagal menarik pesan dari %s: %v", opts.Topic, err)
+			log.Printf("[KAFKA-CONSUMER] Gagal menarik pesan dari [%s]: %v", topicLabel, err)
 			select {
 			case <-ctx.Done():
 				return nil
@@ -281,4 +294,20 @@ func (k *KafkaClient) Close() error {
 		return k.Writer.Close()
 	}
 	return nil
+}
+
+func collectUniqueTopics(primary string, extras ...string) []string {
+	seen := make(map[string]struct{})
+	var result []string
+	for _, raw := range append([]string{primary}, extras...) {
+		t := strings.TrimSpace(raw)
+		if t == "" {
+			continue
+		}
+		if _, exists := seen[t]; !exists {
+			seen[t] = struct{}{}
+			result = append(result, t)
+		}
+	}
+	return result
 }
