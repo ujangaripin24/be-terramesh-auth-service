@@ -14,7 +14,6 @@ import (
 	interceptor "be-terramesh-auth-service/internal/shared/interceptor"
 
 	"github.com/gin-gonic/gin"
-	"github.com/gin-gonic/gin/binding"
 )
 
 const (
@@ -69,7 +68,7 @@ func (h *AuthHandler) RegisterRoutes(r *gin.Engine) {
 
 func (h *AuthHandler) Register(c *gin.Context) {
 	var req RegisterRequest
-	if err := decodeStrictJSON(c, &req); err != nil {
+	if err := shared.DecodeStrictJSON(c, &req); err != nil {
 		shared.ErrorResponse(c, err)
 		return
 	}
@@ -78,8 +77,7 @@ func (h *AuthHandler) Register(c *gin.Context) {
 	req.Email = strings.ToLower(strings.TrimSpace(req.Email))
 
 	var fieldErrors []shared.ValidationFieldError
-	if err := binding.Validator.ValidateStruct(&req); err != nil {
-		bindErr := shared.ParseBindError(err)
+	if bindErr := shared.ValidateStruct(&req); bindErr != nil {
 		if len(bindErr.Details) > 0 {
 			fieldErrors = append(fieldErrors, bindErr.Details...)
 		} else {
@@ -143,15 +141,15 @@ func (h *AuthHandler) Activate(c *gin.Context) {
 
 func (h *AuthHandler) ResendActivation(c *gin.Context) {
 	var req ResendActivationRequest
-	if err := decodeStrictJSON(c, &req); err != nil {
+	if err := shared.DecodeStrictJSON(c, &req); err != nil {
 		shared.ErrorResponse(c, err)
 		return
 	}
 
 	req.Email = strings.ToLower(strings.TrimSpace(req.Email))
 
-	if err := binding.Validator.ValidateStruct(&req); err != nil {
-		shared.ErrorResponse(c, shared.ParseBindError(err))
+	if err := shared.ValidateStruct(&req); err != nil {
+		shared.ErrorResponse(c, err)
 		return
 	}
 
@@ -177,15 +175,15 @@ func (h *AuthHandler) Login(c *gin.Context) {
 	}
 
 	var req LoginRequest
-	if err := decodeStrictJSON(c, &req); err != nil {
+	if err := shared.DecodeStrictJSON(c, &req); err != nil {
 		shared.ErrorResponse(c, err)
 		return
 	}
 
 	req.Email = strings.ToLower(strings.TrimSpace(req.Email))
 
-	if err := binding.Validator.ValidateStruct(&req); err != nil {
-		shared.ErrorResponse(c, shared.ParseBindError(err))
+	if err := shared.ValidateStruct(&req); err != nil {
+		shared.ErrorResponse(c, err)
 		return
 	}
 
@@ -256,12 +254,12 @@ func (h *AuthHandler) RefreshToken(c *gin.Context) {
 
 	if clientType == interceptor.ClientTypeMobile {
 		var req RefreshTokenRequest
-		if err := decodeStrictJSON(c, &req); err != nil {
+		if err := shared.DecodeStrictJSON(c, &req); err != nil {
 			shared.ErrorResponse(c, err)
 			return
 		}
-		if err := binding.Validator.ValidateStruct(&req); err != nil {
-			shared.ErrorResponse(c, shared.ParseBindError(err))
+		if err := shared.ValidateStruct(&req); err != nil {
+			shared.ErrorResponse(c, err)
 			return
 		}
 		rawRefreshToken = strings.TrimSpace(req.RefreshToken)
@@ -399,32 +397,4 @@ func (h *AuthHandler) clearRefreshTokenCookie(c *gin.Context) {
 		h.cookieSecure,
 		true,
 	)
-}
-
-func decodeStrictJSON(c *gin.Context, dst any) *shared.AppError {
-	if c.Request.Body == nil {
-		return shared.NewBadRequestError(
-			"EMPTY_REQUEST_BODY",
-			"Request body JSON tidak boleh kosong",
-			nil,
-		)
-	}
-
-	dec := json.NewDecoder(c.Request.Body)
-	dec.DisallowUnknownFields()
-
-	if err := dec.Decode(dst); err != nil {
-		return shared.ParseBindError(err)
-	}
-
-	var extra any
-	if err := dec.Decode(&extra); err != io.EOF {
-		return shared.NewBadRequestError(
-			"INVALID_JSON_SYNTAX",
-			"Request body hanya boleh berisi satu objek JSON yang valid",
-			err,
-		)
-	}
-
-	return nil
 }
