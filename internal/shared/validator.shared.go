@@ -10,6 +10,7 @@ import (
 	"strings"
 	"unicode"
 
+	"github.com/gin-gonic/gin"
 	"github.com/gin-gonic/gin/binding"
 	"github.com/go-playground/validator/v10"
 )
@@ -36,6 +37,43 @@ func init() {
 
 func IsValidUUID(value string) bool {
 	return uuidRegex.MatchString(strings.TrimSpace(value))
+}
+
+// DecodeStrictJSON membaca request body JSON secara ketat (menolak unknown field dan JSON ganda).
+func DecodeStrictJSON(c *gin.Context, dst any) *AppError {
+	if c.Request.Body == nil {
+		return NewBadRequestError(
+			"EMPTY_REQUEST_BODY",
+			"Request body JSON tidak boleh kosong",
+			nil,
+		)
+	}
+
+	dec := json.NewDecoder(c.Request.Body)
+	dec.DisallowUnknownFields()
+
+	if err := dec.Decode(dst); err != nil {
+		return ParseBindError(err)
+	}
+
+	var extra any
+	if err := dec.Decode(&extra); err != io.EOF {
+		return NewBadRequestError(
+			"INVALID_JSON_SYNTAX",
+			"Request body hanya boleh berisi satu objek JSON yang valid",
+			err,
+		)
+	}
+
+	return nil
+}
+
+// ValidateStruct memvalidasi tag binding:"..." menggunakan engine validator/v10 Gin.
+func ValidateStruct(dst any) *AppError {
+	if err := binding.Validator.ValidateStruct(dst); err != nil {
+		return ParseBindError(err)
+	}
+	return nil
 }
 
 func ParseBindError(err error) *AppError {
@@ -158,9 +196,9 @@ func formatValidationMessage(field string, fe validator.FieldError) string {
 	case "oneof":
 		return fmt.Sprintf("%s harus salah satu dari: %s", field, fe.Param())
 	case "min":
-		return fmt.Sprintf("%s minimal %s karakter", field, fe.Param())
+		return fmt.Sprintf("%s minimal %s", field, fe.Param())
 	case "max":
-		return fmt.Sprintf("%s maksimal %s karakter", field, fe.Param())
+		return fmt.Sprintf("%s maksimal %s", field, fe.Param())
 	case "eqfield":
 		if field == "confirm_password" || field == "confirmPassword" {
 			return "konfirmasi password tidak cocok dengan password"
